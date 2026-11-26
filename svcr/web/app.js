@@ -135,9 +135,18 @@ class Card {
     this.fileEl.textContent = f ? (s.current_file ? "● " : "") + f : "-";
     this.fileEl.title = s.current_file || "";
     const p = s.progress || {};
-    this.statsEl.textContent = s.mode
-      ? `fps ${p.fps ?? "-"} · drop ${p.drop ?? 0} · dup ${p.dup ?? 0} · ${p.speed || "-"} · ${s.segment_enabled ? `seg ${s.segment_minutes}m` : "no seg"}${s.restarts ? ` · restart ${s.restarts}` : ""}`
-      : (s.device || "장치 미지정");
+    if (s.mode) {
+      // real-time speed measured by the server over the last 5 s (ffmpeg's speed= is a run average)
+      const slow = s.slow_for !== null && s.slow_for !== undefined;
+      const sp = s.rt_speed !== null && s.rt_speed !== undefined ? `${s.rt_speed.toFixed(2)}x` : (p.speed || "-");
+      this.statsEl.replaceChildren(
+        `fps ${p.fps ?? "-"} · drop ${p.drop ?? 0} · dup ${p.dup ?? 0} · `,
+        el("span", { class: slow ? "slow" : "", title: "최근 5초 실측 인코딩 속도 (1.00x = 실시간)" },
+          `speed ${sp}${slow ? ` (느림 ${Math.round(s.slow_for)}s)` : ""}`),
+        ` · ${s.segment_enabled ? `seg ${s.segment_minutes}m` : "no seg"}`,
+        s.restarts ? el("span", { class: "restarts", title: "연속 재시작 횟수 / 다음 재시작 대기" },
+          ` · restart ${s.restarts} (다음 대기 ${Math.round(s.next_hold)}s)`) : "");
+    } else this.statsEl.textContent = s.device || "장치 미지정";
 
     this.xferEl.innerHTML = "";
     const xs = s.transfer_status;

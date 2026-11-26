@@ -68,6 +68,11 @@ class Channel(threading.Thread):
         self.transfer: Optional[transfer_mod.TransferStrategy] = None
         self.pending_note = ""
         self.force_restart = ""     # e.g. stop+start queued together -> new file/session
+        # real-time speed measured over a sliding window (ffmpeg's own speed= is a run average)
+        self._speed_samples: collections.deque = collections.deque(maxlen=64)
+        self.rt_speed: Optional[float] = None
+        self.slow_since: Optional[float] = None
+        self.realtime_since: Optional[float] = None
         self._snap: dict = {}
         self._build_snapshot()
 
@@ -296,6 +301,8 @@ class Channel(threading.Thread):
         self.pending_note = ""
         with self._lock:
             self.progress = {}
+            self._speed_samples.clear()
+        self.rt_speed, self.slow_since, self.realtime_since = None, None, None
         now = time.monotonic()
         self.last_size, self.size_changed_at, self.last_size_check = -1, now, now
         if mode == "record":
@@ -341,12 +348,17 @@ class Channel(threading.Thread):
         self._after_proc_end()
         self._schedule_retry(f"ffmpeg exited (rc={p.returncode})")
 
-    def _schedule_retry(self, reason: str, count: bool = True) -> None:
+    def _next_hold(self, restarts: Optional[int] = None) -> float:
+        """Restart wait: restart_hold_sec doubled per consecutive restart, capped."""
         wd = self.ctx.config.section("watchdog")
+        n = self.restarts if restarts is None else restarts
+        return min(float(wd["max_backoff_sec"]),
+                   float(wd["restart_hold_sec"]) * (2 ** min(max(n - 1, 0), 10)))
+
+    def _schedule_retry(self, reason: str, count: bool = True) -> None:
         if count:
             self.restarts += 1
-        hold = min(float(wd["max_backoff_sec"]),
-                   float(wd["restart_hold_sec"]) * (2 ** min(max(self.restarts - 1, 0), 4)))
+        hold = self._next_hold()
         self.next_start = time.monotonic() + hold
         self._set_state("RETRY", f"{reason}; retry in {hold:.0f}s")
         self.log.warning("[AUTO-RESTART][%s] %s (attempt %d, hold %.0fs)",
@@ -373,9 +385,9 @@ class Channel(threading.Thread):
         wd = self.ctx.config.section("watchdog")
         if p.got_progress and self.state == "STARTING":
             self._set_state("RECORDING" if self.mode == "record" else "MONITOR", "")
-        if p.got_progress and self.restarts and now - p.started_at > 60:
-            self.restarts = 0
         in_grace = (not p.got_progress) or (now - self.last_rollover < 15)
+        if self._check_speed(p, now, wd, in_grace):
+            return
         mult = 3 if in_grace else 1
         if now - p.last_progress_at > float(wd["progress_timeout_sec"]) * mult:
             return self._restart("progress timeout (no frames from ffmpeg)")
@@ -455,12 +467,64 @@ class Channel(threading.Thread):
         self.transfer.segment_opened(path, cfg["target_path"])
 
     # ================================================================ status
+    SPEED_WINDOW = 5.0    # seconds of progress used for the real-time speed
+    START_GRACE = 10.0    # ignore speed right after start (DeckLink/encoder warm-up)
+
+    def _measure_speed(self) -> Optional[float]:
+        with self._lock:
+            s = list(self._speed_samples)
+        if len(s) < 2:
+            return None
+        t1, o1 = s[-1]
+        for t0, o0 in s:
+            if t1 - t0 <= self.SPEED_WINDOW:
+                break
+        if t1 - t0 < self.SPEED_WINDOW * 0.6:
+            return None
+        return (o1 - o0) / (t1 - t0)
+
+    def _check_speed(self, p, now: float, wd: dict, in_grace: bool) -> bool:
+        """Restart when the encoder cannot keep up with real time (e.g. CPU starved).
+        Returns True when a restart was triggered."""
+        speed = self._measure_speed()
+        self.rt_speed = speed
+        if speed is None or not p.got_progress or now - p.started_at < self.START_GRACE or in_grace:
+            self.slow_since = None
+            return False
+        threshold = float(wd.get("slow_speed", 0.97))
+        if speed < threshold:
+            self.realtime_since = None
+            if self.slow_since is None:
+                self.slow_since = now
+                self.log.warning("[%s] encoder below real time: %.2fx", self.name_, speed)
+            elif now - self.slow_since >= float(wd.get("slow_timeout_sec", 20)):
+                self._restart(f"encoder slower than real time ({speed:.2f}x for "
+                              f"{now - self.slow_since:.0f}s, CPU overload?)")
+                return True
+            return False
+        if self.slow_since is not None:
+            self.log.info("[%s] encoder back to real time (%.2fx)", self.name_, speed)
+        self.slow_since = None
+        if self.realtime_since is None:
+            self.realtime_since = now
+        elif self.restarts and now - self.realtime_since >= float(wd.get("realtime_reset_sec", 60)):
+            self.log.info("[%s] real time for %.0fs: restart backoff reset (was %d restarts)",
+                          self.name_, now - self.realtime_since, self.restarts)
+            self.restarts = 0
+        return False
+
     def _on_progress(self, block: dict) -> None:
         def num(k, cast=float):
             try:
                 return cast(block.get(k))
             except (TypeError, ValueError):
                 return None
+        out_us = num("out_time_us", int)
+        if out_us is None:
+            out_us = num("out_time_ms", int)   # older ffmpeg: also microseconds despite the name
+        if out_us is not None and out_us >= 0:
+            with self._lock:
+                self._speed_samples.append((time.monotonic(), out_us / 1e6))
         with self._lock:
             self.progress = {
                 "frame": num("frame", int), "fps": num("fps"), "speed": block.get("speed", "").strip(),
@@ -498,6 +562,9 @@ class Channel(threading.Thread):
             "transfer_allowed": transfer_ok, "pending": self.pending_note,
             "rec_started": self.rec_started, "current_file": self.current_file,
             "files": list(self.files)[:5], "restarts": self.restarts,
+            "rt_speed": None if self.rt_speed is None else round(self.rt_speed, 3),
+            "slow_for": None if self.slow_since is None else round(time.monotonic() - self.slow_since, 1),
+            "next_hold": self._next_hold(),
             "pid": self.proc.pid if self.proc else None,
             "preview": {
                 "active": self.preview is not None and self.proc is not None,

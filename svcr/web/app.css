@@ -222,3 +222,8 @@ table.fx tr:hover td { background: #222833; }
 .role { font: 700 10px var(--mono); padding: 0 5px; border-radius: 3px; }
 .role.rec { background: #5a1418; color: #ffb3b3; }
 .role.target { background: #1d3a5f; color: #a9d1ff; }
+
+.card .info .slow { color: #ff6b6b; font-weight: 700; }
+.card .info .restarts { color: var(--warn); }
+hr.chan-sep { border: 0; height: 2px; margin: 18px 0; background: linear-gradient(90deg, transparent, #3d8bfd88 15%, #3d8bfd88 85%, transparent); }
+.chan-ed > .hd { background: #232a35; border-radius: 8px 8px 0 0; }

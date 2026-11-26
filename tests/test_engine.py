@@ -212,3 +212,35 @@ def test_file_manager_rules(engine, tmp_path):
     assert not fm.delete([sub])[0]["ok"]                    # not empty
     assert fm.delete([os.path.join(sub, "renamed.mxf"), sub]) == [
         {"path": os.path.join(sub, "renamed.mxf"), "ok": True}, {"path": sub, "ok": True}]
+
+
+def test_slow_encoder_restart_backoff_and_reset(engine, monkeypatch):
+    """Encoder that cannot keep up with real time is restarted with a growing wait;
+    once it runs at real time again the backoff resets."""
+    import svcr.ffcmd as ffcmd
+    from svcr.channel import Channel
+    eng, _, _ = engine
+    monkeypatch.setattr(Channel, "START_GRACE", 1.0)
+    monkeypatch.setattr(Channel, "SPEED_WINDOW", 2.0)
+    eng.config.update(lambda c: c["watchdog"].update(
+        slow_speed=0.9, slow_timeout_sec=2, realtime_reset_sec=3, restart_hold_sec=1, max_backoff_sec=60))
+    # long segments: speed checks pause for 15 s after every segment rollover
+    eng.config.update(lambda c: c["channels"][0].update(segment_minutes=10))
+    real_input = ffcmd.input_args
+
+    def half_speed(ch, test):     # simulate a CPU-starved encoder: input delivered at 0.5x
+        return ["-readrate", "0.5"] + real_input(ch, True)[1:3] + ["-i", "testsrc2=size=1920x1080:rate=60000/1001",
+                "-readrate", "0.5", "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000"]
+    monkeypatch.setattr(ffcmd, "input_args", half_speed)
+    eng.command(1, "test_on")
+    eng.command(1, "rec_start")
+    ch = eng.channel(1)
+    assert wait_for(lambda: ch.restarts >= 2, 40), ch.snapshot()
+    snap = ch.snapshot()
+    assert "slower than real time" in snap["reason"] or snap["state"] in ("RETRY", "STARTING", "RECORDING")
+    assert ch._next_hold(1) == 1 and ch._next_hold(2) == 2 and ch._next_hold(3) == 4   # doubling
+    # CPU is fine again -> real time -> restart counter / wait reset
+    monkeypatch.setattr(ffcmd, "input_args", real_input)
+    assert wait_for(lambda: ch.restarts == 0 and ch.snapshot()["state"] == "RECORDING", 60), ch.snapshot()
+    assert ch.rt_speed and ch.rt_speed > 0.9
+    eng.command(1, "rec_stop")

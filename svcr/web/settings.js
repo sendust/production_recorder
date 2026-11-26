@@ -125,7 +125,10 @@ function channelEditor(ch) {
 function renderChannels() {
   const root = document.getElementById("channels");
   root.innerHTML = "";
-  for (const ch of CFG.channels) root.append(channelEditor(ch));
+  CFG.channels.forEach((ch, i) => {
+    if (i) root.append(el("hr", { class: "chan-sep" }));   // clear divider between channels
+    root.append(channelEditor(ch));
+  });
   if (!CFG.channels.length) root.append(el("div", { class: "muted" }, "채널이 없습니다."));
 }
 
@@ -178,7 +181,14 @@ function renderGlobal() {
     field("progress timeout (초)", bind(w, "progress_timeout_sec", "number")),
     field("파일 정체 timeout (초)", bind(w, "stagnation_timeout_sec", "number")),
     field("재시작 대기 (초)", bind(w, "restart_hold_sec", "number")),
-    field("최대 재시작 간격 (초)", bind(w, "max_backoff_sec", "number")));
+    field("최대 재시작 간격 (초)", bind(w, "max_backoff_sec", "number"),
+      "재시작할 때마다 대기 시간이 2배씩 늘어나고(재시작 대기 → ×2 → ×4 …) 이 값에서 멈춤"),
+    field("실시간 기준 속도 (x)", bind(w, "slow_speed", "number", { step: "0.01" }),
+      "최근 5초 실측 인코딩 속도가 이 값보다 느리면 '실시간을 못 따라감' (1.00 = 실시간, 기본 0.97)"),
+    field("저속 허용 시간 (초)", bind(w, "slow_timeout_sec", "number"),
+      "이 시간 동안 계속 느리면 인코더를 정지 후 재시작 (CPU 부족 등)"),
+    field("정상 복귀 판정 (초)", bind(w, "realtime_reset_sec", "number"),
+      "이 시간 동안 실시간으로 돌면 재시작 횟수/대기 시간을 초기화"));
 }
 
 // load / save -------------------------------------------------------------------

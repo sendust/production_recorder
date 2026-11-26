@@ -47,7 +47,13 @@ DEFAULTS: Dict[str, Any] = {
         "progress_timeout_sec": 8,
         "stagnation_timeout_sec": 10,
         "restart_hold_sec": 3,
-        "max_backoff_sec": 30,
+        "max_backoff_sec": 120,
+        # encoder slower than real time (CPU starved): restart when the measured speed stays
+        # below slow_speed for slow_timeout_sec; reset the restart backoff once it has run
+        # at real time for realtime_reset_sec
+        "slow_speed": 0.97,
+        "slow_timeout_sec": 20,
+        "realtime_reset_sec": 60,
     },
     # batch_mode: "delayed" = channels start one after another (batch_stagger_ms apart) to spread
     # DeckLink init load; "synchronized" = all channels act at the same moment
