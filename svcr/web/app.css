@@ -42,7 +42,10 @@ header.top { position: sticky; top: 0; z-index: 10; display: flex; align-items: 
   backdrop-filter: blur(4px); }
 header.top h1 { margin: 0; font-size: 17px; letter-spacing: .5px; }
 header.top .clock { font: 600 20px var(--mono); }
-header.top nav a { margin-left: 10px; }
+header.top nav { display: flex; gap: 6px; }
+header.top nav a { display: inline-block; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px;
+  padding: 5px 12px; color: var(--text); white-space: nowrap; }
+header.top nav a:hover { border-color: var(--accent); color: #fff; }
 main { padding: 12px 14px 40px; }
 section.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; margin-bottom: 12px; }
 section.panel > .hd { display: flex; align-items: center; gap: 8px; padding: 7px 10px;

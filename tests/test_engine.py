@@ -154,3 +154,27 @@ def test_scheduler_crud_extend_and_back_to_back(engine):
     sch._tick(now + timedelta(minutes=2, seconds=5))
     assert wait_for(lambda: not ch.want["record"] and ch.snapshot()["state"] == "STOPPED", 20)
     assert so["id"] and sch.delete_completed() >= 0
+
+
+@pytest.mark.parametrize("mode", ["delayed", "synchronized"])
+def test_batch_mode_timing(engine, mode):
+    eng, _, _ = engine
+    eng.config.update(lambda c: c["control"].update(batch_mode=mode, batch_stagger_ms=1500))
+    seen = {}
+    for i in (1, 2):
+        ch = eng.channel(i)
+        orig = ch.submit
+        def spy(cmd, _i=i, _orig=orig, **kw):
+            if cmd == "set" and "monitor" in kw:
+                seen[_i] = time.monotonic()
+            _orig(cmd, **kw)
+        ch.submit = spy
+    t0 = time.monotonic()
+    res = eng.batch("all", "monitor_off")
+    assert all(r["ok"] for r in res)
+    wait_for(lambda: len(seen) == 2, 5)
+    gap = seen[2] - seen[1]
+    if mode == "delayed":
+        assert 1.3 < gap < 2.5 and res[1]["delay"] == 1.5
+    else:
+        assert gap < 0.3 and seen[2] - t0 < 0.3

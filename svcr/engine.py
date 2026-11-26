@@ -39,7 +39,8 @@ TOGGLES = {"rec_toggle": "record", "monitor_toggle": "monitor", "test_toggle": "
            "transfer_toggle": "transfer"}
 CONFIG_ACTIONS = ("set_target_path",)
 ALL_ACTIONS = sorted(list(ACTIONS) + list(TOGGLES) + list(CONFIG_ACTIONS) + ["set_tag"])
-STAGGERED = ("rec_start", "monitor_on", "rec_toggle", "monitor_toggle")
+# actions spread over time in "delayed" batch mode (REC ALL / STOP ALL / 입력확인 ALL)
+STAGGERED = ("rec_start", "rec_stop", "rec_toggle", "monitor_on", "monitor_off", "monitor_toggle")
 
 
 class NvencAllocator:
@@ -311,11 +312,28 @@ class Engine:
         targets = self.resolve_ids(ids)
         if action == "set_target_path":
             return [self.set_target_path(targets, value)]
-        stagger = float(self.config.section("control").get("batch_stagger_ms", 300)) / 1000
-        out = []
-        for i, ch_id in enumerate(targets):
-            d = i * stagger if action in STAGGERED else 0.0
-            out.append(self.command(ch_id, action, value, source=source, delay=d))
+        ctl = self.config.section("control")
+        stagger = 0.0 if ctl.get("batch_mode", "delayed") == "synchronized" \
+            else float(ctl.get("batch_stagger_ms", 300)) / 1000
+        if action not in STAGGERED or stagger <= 0 or len(targets) < 2:
+            return [self.command(ch_id, action, value, source=source) for ch_id in targets]
+        # delayed: the first channel acts now, the others one by one. The command itself is
+        # deferred (not just the ffmpeg start), so STOP ALL is staggered too and a channel
+        # in input-monitor keeps its preview until its own turn.
+        out = [self.command(targets[0], action, value, source=source)]
+        for i, ch_id in enumerate(targets[1:], start=1):
+            ch = self.channel(ch_id)
+            if ch is None:
+                out.append({"id": ch_id, "ok": False, "error": "no such channel"})
+                continue
+            if action in ACTIONS and ACTIONS[action].get("transfer") and not ch.transfer_allowed():
+                out.append({"id": ch_id, "ok": False, "error": "transfer is disabled for this codec"})
+                continue
+            t = threading.Timer(i * stagger, self.command, args=(ch_id, action, value),
+                                kwargs={"source": source})
+            t.daemon = True
+            t.start()
+            out.append({"id": ch_id, "ok": True, "action": action, "delay": round(i * stagger, 3)})
         return out
 
     def set_target_path(self, ids: List[int], path) -> dict:

@@ -49,7 +49,9 @@ DEFAULTS: Dict[str, Any] = {
         "restart_hold_sec": 3,
         "max_backoff_sec": 30,
     },
-    "control": {"batch_stagger_ms": 300, "osc_enabled": True, "osc_port": 9000},
+    # batch_mode: "delayed" = channels start one after another (batch_stagger_ms apart) to spread
+    # DeckLink init load; "synchronized" = all channels act at the same moment
+    "control": {"batch_mode": "delayed", "batch_stagger_ms": 300, "osc_enabled": True, "osc_port": 9000},
     "sysinfo": {"interval_sec": 1.0, "history_sec": 600, "disk_interval_sec": 5},
     "gang": {"hosts": []},
     "channels": [],
@@ -149,6 +151,9 @@ def normalize(raw: dict) -> dict:
             used.add(port)
     if len(used) != len(cfg["channels"]):
         errors.append("preview_port collision between channels")
+
+    if cfg["control"].get("batch_mode") not in ("synchronized", "delayed"):
+        errors.append("control.batch_mode must be 'synchronized' or 'delayed'")
 
     for idx, h in enumerate(cfg["gang"]["hosts"]):
         if not str(h.get("url", "")).startswith("http"):

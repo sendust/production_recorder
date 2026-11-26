@@ -458,8 +458,8 @@ async function boot() {
     if (confirmMsg && !confirm(confirmMsg)) return;
     try { await api("POST", "/api/v1/batch", { channels: "all", action }); } catch (e) { toast(e.message, true); }
   };
-  document.getElementById("recAll").onclick = () => batch("rec_start", "모든 채널 녹화를 시작할까요?");
-  document.getElementById("stopAll").onclick = () => batch("rec_stop", "모든 채널 녹화를 정지할까요?");
+  document.getElementById("recAll").onclick = () => batch("rec_start");
+  document.getElementById("stopAll").onclick = () => batch("rec_stop");
   document.getElementById("monAll").onclick = () => batch("monitor_on");
   document.getElementById("monNone").onclick = () => batch("monitor_off");
 

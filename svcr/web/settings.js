@@ -144,6 +144,8 @@ function addChannel() {
 // global sections --------------------------------------------------------------
 function renderGlobal() {
   const r = CFG.recording, p = CFG.preview, m = CFG.mediamtx, c = CFG.control, w = CFG.watchdog, s = CFG.server;
+  const staggerIn = bind(c, "batch_stagger_ms", "number");
+  staggerIn.disabled = c.batch_mode === "synchronized";
   const tmplHelp = `토큰: ${META.filename_tokens.join(" ")} — {date}/{time} 은 세그먼트마다 갱신`;
   document.getElementById("fRecording").replaceChildren(
     field("파일명 규칙", bind(r, "filename_template", "text", { onchange: renderChannels }), tmplHelp),
@@ -166,7 +168,13 @@ function renderGlobal() {
     field("HTTP 포트", bind(s, "port", "number"), "변경 시 서버 재시작 필요"),
     field("OSC 사용", el("label", { class: "chk" }, bind(c, "osc_enabled", "bool"), "UDP OSC 제어")),
     field("OSC 포트", bind(c, "osc_port", "number")),
-    field("일괄 시작 간격 (ms)", bind(c, "batch_stagger_ms", "number"), "REC ALL 시 DeckLink 초기화 부하 분산"),
+    field("채널 일괄동작", bind(c, "batch_mode", "select", {
+      options: [{ value: "delayed", label: "delayed — 채널마다 간격을 두고 순서대로" },
+        { value: "synchronized", label: "synchronized — 모든 채널 동시에" }],
+      onchange: () => { staggerIn.disabled = c.batch_mode === "synchronized"; } }),
+      "REC ALL / STOP ALL / 입력확인 ALL (Gang·OSC 일괄 명령 포함). delayed: 여러 DeckLink 를 한꺼번에 열 때 " +
+      "초기화 부하로 워치독이 동시에 걸리는 것을 막음. synchronized: 모든 채널의 시작·종료 시각이 같아짐"),
+    field("채널 간 지연 (ms)", staggerIn, "delayed 일 때 채널 사이 간격 (기본 300)"),
     field("progress timeout (초)", bind(w, "progress_timeout_sec", "number")),
     field("파일 정체 timeout (초)", bind(w, "stagnation_timeout_sec", "number")),
     field("재시작 대기 (초)", bind(w, "restart_hold_sec", "number")),

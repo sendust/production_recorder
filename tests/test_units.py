@@ -149,3 +149,10 @@ def test_schedule_stop_only_and_validation():
         validate({"channel": 1, "start": "10:00", "end": "10:00", "date": "2026-11-26"})
     with pytest.raises(ValueError):
         validate({"channel": 1, "start": "10:00", "end": "11:00"})   # no date and no days
+
+
+def test_batch_mode_validation():
+    assert normalize({})["control"]["batch_mode"] == "delayed"
+    assert normalize({"control": {"batch_mode": "synchronized"}})["control"]["batch_mode"] == "synchronized"
+    with pytest.raises(ConfigError, match="batch_mode"):
+        normalize({"control": {"batch_mode": "sometimes"}})
