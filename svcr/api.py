@@ -209,6 +209,29 @@ def create_app(engine) -> FastAPI:
         entry["id"] = sid
         return add_schedule(entry)
 
+    @app.patch("/api/v1/schedules/{sid}", tags=["schedule"])
+    def patch_schedule(sid: str, fields: dict = Body(...)):
+        """Partial update, e.g. {"enabled": false} to pause."""
+        try:
+            return engine.scheduler.patch(sid, fields)
+        except KeyError:
+            raise HTTPException(404, "no such schedule")
+        except (ValueError, TypeError) as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/v1/schedules/{sid}/extend", tags=["schedule"])
+    def extend_schedule(sid: str, minutes: int = 10):
+        try:
+            return engine.scheduler.extend(sid, minutes)
+        except KeyError:
+            raise HTTPException(404, "no such schedule")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/v1/schedules/delete_completed", tags=["schedule"])
+    def delete_completed_schedules():
+        return {"deleted_count": engine.scheduler.delete_completed()}
+
     @app.delete("/api/v1/schedules/{sid}", tags=["schedule"])
     def del_schedule(sid: str):
         if not engine.scheduler.delete(sid):

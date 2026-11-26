@@ -111,3 +111,46 @@ def test_fragmented_survives_sigkill(tmp_path, codec, fragmented):
                         str(tmp_path / f)], capture_output=True, text=True)
     playable = r.returncode == 0 and r.stdout.strip() not in ("", "N/A") and float(r.stdout) > 2
     assert playable == fragmented
+
+
+def test_scheduler_crud_extend_and_back_to_back(engine):
+    from datetime import datetime, timedelta
+    eng, rec, _ = engine
+    sch = eng.scheduler
+    sch.stop()                      # drive ticks manually with simulated time only
+    sch.join(timeout=3)
+    eng.command(1, "test_on")
+    now = datetime.now()
+    hm = lambda d: d.strftime("%H:%M")
+    # A runs now..+1min, B starts +1min: back-to-back on the same channel
+    a = sch.upsert({"channel": 1, "title": "AAA", "start": hm(now - timedelta(minutes=1)),
+                    "end": hm(now + timedelta(minutes=1)), "date": now.date().isoformat()})
+    b = sch.upsert({"channel": 1, "title": "BBB", "start": hm(now + timedelta(minutes=1)),
+                    "end": hm(now + timedelta(minutes=3)), "date": now.date().isoformat()})
+    with pytest.raises(ValueError, match="겹칩"):
+        sch.upsert({"channel": 1, "title": "X", "start": hm(now), "end": hm(now + timedelta(minutes=2)),
+                    "date": now.date().isoformat()})
+    sch._tick(now)
+    ch = eng.channel(1)
+    assert wait_for(lambda: ch.snapshot()["state"] == "RECORDING", 15)
+    assert ch.owner == f"sched:{a['id']}"
+    file_a = wait_for(lambda: ch.snapshot()["current_file"], 5)
+    assert "AAA_" in os.path.basename(file_a)
+    # simulate the minute boundary: A ends and B starts in the same tick -> new file with B's title
+    sch._tick(now + timedelta(minutes=1, seconds=1))
+    assert wait_for(lambda: (ch.snapshot()["current_file"] or "").find("BBB_") >= 0, 20), ch.snapshot()
+    assert ch.owner == f"sched:{b['id']}" and ch.snapshot()["state"] in ("RECORDING", "STARTING")
+    # extend / pause / stop-only
+    assert sch.extend(b["id"])["end"] == hm(now + timedelta(minutes=13))
+    # pausing an active schedule ends the recording it started
+    assert sch.patch(b["id"], {"enabled": False})["enabled"] is False
+    sch._tick(now + timedelta(minutes=1, seconds=10))
+    assert wait_for(lambda: not ch.want["record"] and ch.snapshot()["state"] == "STOPPED", 20)
+    # stop-only cuts even a manual recording at its end time
+    eng.command(1, "rec_start")
+    assert wait_for(lambda: ch.snapshot()["state"] == "RECORDING", 15)
+    so = sch.upsert({"channel": 1, "end": hm(now + timedelta(minutes=2)), "date": now.date().isoformat(),
+                     "stop_only": True})
+    sch._tick(now + timedelta(minutes=2, seconds=5))
+    assert wait_for(lambda: not ch.want["record"] and ch.snapshot()["state"] == "STOPPED", 20)
+    assert so["id"] and sch.delete_completed() >= 0

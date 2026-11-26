@@ -29,11 +29,12 @@ class Card {
     this.peaks = new Array(8).fill(0);
     this.peakUntil = new Array(8).fill(0);
     this.lastTs = 0;
-    this.previewOn = false;
+    this.previewKey = null;   // ffmpeg pid the WebRTC readers belong to
 
     this.stateEl = el("span", { class: "state" }, "-");
     this.nameEl = el("span", { class: "name" });
     this.timeEl = el("span", { class: "rectime" }, "--:--:--");
+    this.srcEl = el("span", { class: "srcbadge" });
     this.video = el("video", { muted: true, autoplay: true, playsinline: true });
     this.video.muted = true;
     this.ovl = el("div", { class: "ovl" }, "입력 확인 꺼짐");
@@ -61,14 +62,14 @@ class Card {
     this.xferChk = this.check("전송", v => this.act(v ? "transfer_on" : "transfer_off"));
 
     this.node = el("div", { class: "card" },
-      el("div", { class: "hd" }, this.stateEl, this.nameEl, el("span", { class: "id" }, `#${snap.id}`), this.timeEl),
-      el("div", { class: "media" }, el("div", { class: "vid" }, this.video, this.ovl, this.badge), this.meters),
+      el("div", { class: "hd" }, this.stateEl, this.nameEl, el("span", { class: "id" }, `#${snap.id}`), this.srcEl, this.timeEl),
+      el("div", { class: "media" }, el("div", { class: "vid" }, this.video, this.ovl, this.badge),
+        el("div", { class: "mwrap" }, this.meters)),
       el("div", { class: "info" }, this.fileEl, this.statsEl, this.xferEl),
       el("div", { class: "tagrow" }, this.tagInput, this.tagBtn, this.tagNote),
       this.reasonEl,
       el("div", { class: "ctrl" }, this.recBtn, this.stopBtn, this.monChk.label, this.testChk.label,
         this.xferChk.label, el("span", { class: "grow" }),
-        el("button", { class: "small", onclick: () => openSchedules(this.id, this.snap) }, "예약"),
         el("button", { class: "small", onclick: () => openLog(this.id, this.snap) }, "로그")));
   }
 
@@ -97,10 +98,7 @@ class Card {
     this.tagInput.blur();
   }
 
-  stop() {
-    if (this.snap.state === "RECORDING" && !confirm(`${this.snap.name} 녹화를 정지할까요?`)) return;
-    this.act("rec_stop");
-  }
+  stop() { this.act("rec_stop"); }
 
   update(s) {
     this.snap = s;
@@ -110,6 +108,12 @@ class Card {
       STOPPING: "STOPPING", RETRY: "RETRY", ERROR: "ERROR" }[s.state] || s.state;
     this.nameEl.textContent = s.name;
     const rec = s.rec_started && s.record;
+    const sched = s.record && s.owner && s.owner.startsWith("sched:")
+      ? (SCHEDULES.find(x => `sched:${x.id}` === s.owner) || {}) : null;
+    this.srcEl.style.display = s.record ? "" : "none";
+    this.srcEl.className = "srcbadge" + (sched ? "" : " manual");
+    this.srcEl.textContent = sched ? `예약${sched.title ? ": " + sched.title : ""}` : "수동";
+    this.srcEl.title = this.srcEl.textContent;
     this.timeEl.textContent = rec ? fmt.dur(s.rec_elapsed) : "--:--:--";
     this.timeEl.className = "rectime" + (rec ? " on" : "");
     this.badge.textContent = `${s.codec_label}${s.test ? " · TEST" : ""}${s.preview.vcodec === "h264_nvenc" ? " · NVENC" : ""}`;
@@ -146,16 +150,21 @@ class Card {
     if (document.activeElement !== this.tagInput) this.markTagDirty();
     this.tagNote.textContent = s.record && s.session_tag && s.session_tag !== s.tag
       ? `현재 녹화: '${s.session_tag}'` : (s.record ? "변경은 다음 녹화부터" : "");
-    this.ovl.textContent = s.preview.active ? "" : (s.mode ? "프리뷰 없음 (MediaMTX)" : (s.state === "RETRY" ? "재시도 대기" : "입력 확인 꺼짐"));
-    this.setPreview(s.preview.active, s.preview.paths);
+    // A new ffmpeg (monitor <-> record, auto restart) is a new stream: the old WebRTC session
+    // would only notice via ICE timeout (~20 s frozen frame), so reconnect as soon as the pid
+    // changes and the new process delivers frames.
+    const live = s.preview.active && (s.state === "MONITOR" || s.state === "RECORDING");
+    this.ovl.textContent = live ? "" : s.state === "STARTING" || s.state === "STOPPING" ? "전환 중…"
+      : s.mode ? "프리뷰 없음 (MediaMTX)" : s.state === "RETRY" ? "재시도 대기" : "입력 확인 꺼짐";
+    this.setPreview(live ? String(s.pid) : null, s.preview.paths);
   }
 
   // ---------------- WebRTC preview
-  setPreview(on, paths) {
-    if (on === this.previewOn) return;
-    this.previewOn = on;
+  setPreview(key, paths) {
+    if (key === this.previewKey) return;
+    this.previewKey = key;
     this.closeReaders();
-    if (!on) return;
+    if (!key) return;
     // ffmpeg needs ~1-2 s before MediaMTX has the UDP streams; reader.js retries by itself.
     const base = `${location.protocol}//${location.hostname}:${S.whepPort}`;
     const vr = new MediaMTXWebRTCReader({
@@ -291,56 +300,130 @@ async function openLog(id, snap) {
   return m;
 }
 
-// ------------------------------------------------------------------ schedules
+// ------------------------------------------------------------------ scheduler card
 const DAYS = ["월", "화", "수", "목", "금", "토", "일"];
+const SCHED_STATUS = { active: "진행중", upcoming: "예약됨", completed: "완료", disabled: "중지됨" };
 let SCHEDULES = [];
-function openSchedules(id, snap) {
-  const tbody = el("tbody");
-  const refresh = () => {
-    tbody.innerHTML = "";
-    for (const e of SCHEDULES.filter(x => x.channel === id)) {
-      tbody.append(el("tr", {},
-        el("td", {}, e.title || "-"),
-        el("td", { class: "mono" }, `${e.start}–${e.end}`),
-        el("td", {}, e.days.length ? e.days.map(d => DAYS[d]).join("") : e.date),
-        el("td", {}, e.transfer === null || e.transfer === undefined ? "-" : e.transfer ? "전송" : "전송안함"),
-        el("td", {}, el("span", { class: "pill " + (e.status === "active" ? "warn" : "") }, e.status)),
-        el("td", {}, el("button", { class: "small danger", onclick: async () => {
-          try { await api("DELETE", `/api/v1/schedules/${e.id}`); } catch (er) { toast(er.message, true); }
-        } }, "삭제"))));
-    }
-    if (!tbody.children.length) tbody.append(el("tr", {}, el("td", { colspan: 6, class: "muted" }, "예약 없음")));
+const SCHED = { sort: lsGet("sched.sort", { col: "start", dir: 1 }) };
+
+function nowDefaults() {
+  const p = n => String(n).padStart(2, "0"), d = new Date();
+  const a = new Date(d.getTime() + 60e3), b = new Date(d.getTime() + 120e3);
+  return { start: `${p(a.getHours())}:${p(a.getMinutes())}`, end: `${p(b.getHours())}:${p(b.getMinutes())}`,
+    date: `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}` };
+}
+
+function buildSchedulerCard() {
+  const def = nowDefaults();
+  const f = SCHED.f = {
+    ch: el("select"),
+    title: el("input", { type: "text", placeholder: "타이틀 (녹화 파일명 태그)", style: "width:260px" }),
+    transfer: el("input", { type: "checkbox" }),
+    start: el("input", { type: "time", value: def.start }),
+    end: el("input", { type: "time", value: def.end }),
+    date: el("input", { type: "date", value: def.date }),
+    stopOnly: el("input", { type: "checkbox" }),
+    days: DAYS.map((d, i) => el("input", { type: "checkbox", value: i })),
   };
-  refresh();
-  const today = new Date().toISOString().slice(0, 10);
-  const f = {
-    title: el("input", { type: "text", placeholder: "제목 (파일명 태그)" }),
-    start: el("input", { type: "time", value: "09:00" }),
-    end: el("input", { type: "time", value: "10:00" }),
-    date: el("input", { type: "date", value: today }),
-    transfer: el("select", {}, el("option", { value: "" }, "전송: 현재 설정 유지"),
-      el("option", { value: "1" }, "전송 켜기"), el("option", { value: "0" }, "전송 끄기")),
-  };
-  const dayBoxes = DAYS.map((d, i) => { const c = el("input", { type: "checkbox", value: i }); return { c, l: el("label", { class: "chk" }, c, d) }; });
-  const form = el("div", { style: "display:grid;gap:8px;margin-top:12px" },
-    el("div", { class: "row" }, f.title, f.start, "~", f.end, f.transfer),
-    el("div", { class: "row" }, "1회:", f.date, el("span", { class: "muted" }, "또는 매주:"), ...dayBoxes.map(d => d.l)),
-    el("div", { class: "muted" }, "종료가 시작보다 이르면 자정을 넘기는 예약입니다. 예약은 자신이 시작한 녹화만 정지합니다."));
-  const body = el("div", {}, el("table", { class: "list" },
-    el("thead", {}, el("tr", {}, ...["제목", "시간", "날짜/요일", "전송", "상태", ""].map(t => el("th", {}, t)))), tbody), form);
-  const unsub = setInterval(refresh, 1000);
-  modal(`예약 녹화 — ${snap.name}`, body, [
-    { label: "닫기", action: () => clearInterval(unsub) },
-    { label: "예약 추가", cls: "primary", action: async () => {
-      const days = dayBoxes.filter(d => d.c.checked).map(d => Number(d.c.value));
-      try {
-        await api("POST", "/api/v1/schedules", { channel: id, title: f.title.value, start: f.start.value,
-          end: f.end.value, date: days.length ? "" : f.date.value, days,
-          transfer: f.transfer.value === "" ? null : f.transfer.value === "1" });
-        toast("예약 추가됨");
-      } catch (e) { toast(e.message, true); }
-      return true;
-    } }]);
+  // focusing a time/date field refreshes only that field to "now"-based defaults (stale page)
+  for (const k of ["start", "end", "date"]) f[k].addEventListener("focus", () => {
+    if (!f[k].dataset.touched) f[k].value = nowDefaults()[k];
+  });
+  for (const k of ["start", "end", "date"]) f[k].addEventListener("change", () => { f[k].dataset.touched = "1"; });
+  const syncStopOnly = () => { for (const k of ["start", "title", "transfer"]) f[k].disabled = f.stopOnly.checked; };
+  f.stopOnly.addEventListener("change", syncStopOnly);
+
+  SCHED.tbody = el("tbody");
+  const cols = [["ch", "채널"], ["title", "타이틀"], ["start", "시작"], ["end", "종료"], ["repeat", "반복/날짜"],
+    ["transfer", "전송"], ["status", "상태"]];
+  SCHED.head = el("tr", {}, ...cols.map(([k, label]) => el("th", { "data-col": k, onclick: () => {
+    SCHED.sort = { col: k, dir: SCHED.sort.col === k ? -SCHED.sort.dir : 1 }; lsSet("sched.sort", SCHED.sort); renderSchedules();
+  } }, label)), el("th", {}, "동작"));
+
+  document.getElementById("schedBody").replaceChildren(
+    el("div", { class: "sched-form" },
+      f.ch, f.title, el("label", { class: "chk" }, f.transfer, "전송"),
+      el("span", { class: "lbl" }, "시작"), f.start, el("span", { class: "lbl" }, "종료"), f.end,
+      el("span", { class: "lbl" }, "날짜(1회)"), f.date,
+      el("label", { class: "chk stoponly" }, f.stopOnly, "정지 전용 (수동 녹화도 종료 시각에 정지)"),
+      el("button", { class: "primary", onclick: addSchedule }, "예약 추가"),
+      el("div", { class: "days" }, el("span", { class: "lbl" }, "반복 요일 (선택하면 매주 반복, 날짜 무시)"),
+        ...f.days.map((c, i) => el("label", { class: "chk" }, c, DAYS[i])))),
+    el("div", { class: "row", style: "margin-top:8px" }, el("span", { class: "grow" }),
+      el("button", { class: "small", onclick: deleteCompleted }, "완료된 예약 모두 삭제")),
+    el("div", { class: "sched-wrap" }, el("table", { class: "sched" }, el("thead", {}, SCHED.head), SCHED.tbody)));
+}
+
+function fillChannelSelect(list) {
+  const sel = SCHED.f && SCHED.f.ch;
+  if (!sel) return;
+  const sig = list.map(c => `${c.id}:${c.name}`).join(",");
+  if (sel.dataset.sig === sig) return;
+  const cur = sel.value;
+  sel.replaceChildren(...list.map(c => el("option", { value: c.id }, `${c.name} (#${c.id})`)));
+  if (cur && list.some(c => String(c.id) === cur)) sel.value = cur;
+  sel.dataset.sig = sig;
+  renderSchedules();
+}
+
+function chName(id) { const c = S.cards[id]; return c ? c.snap.name : `#${id}`; }
+
+function renderSchedules() {
+  if (!SCHED.tbody) return;
+  const key = {
+    ch: e => chName(e.channel), title: e => e.title, start: e => e.stop_only ? "" : e.start, end: e => e.end,
+    repeat: e => e.days.length ? "0" + e.days.join("") : e.date, transfer: e => String(e.transfer),
+    status: e => ["active", "upcoming", "disabled", "completed"].indexOf(e.status),
+  }[SCHED.sort.col] || (e => e.start);
+  const list = [...SCHEDULES].sort((a, b) => (key(a) > key(b) ? 1 : key(a) < key(b) ? -1 : 0) * SCHED.sort.dir);
+  for (const th of SCHED.head.children) {
+    const c = th.dataset.col;
+    if (c) th.textContent = th.textContent.replace(/ [▲▼]$/, "") + (c === SCHED.sort.col ? (SCHED.sort.dir > 0 ? " ▲" : " ▼") : "");
+  }
+  const act = (label, fn, cls) => el("button", { class: "small " + (cls || ""), onclick: async () => {
+    try { await fn(); } catch (e) { toast(e.message, true); }
+  } }, label);
+  SCHED.tbody.replaceChildren(...list.map(e => el("tr", { class: e.status },
+    el("td", {}, chName(e.channel)),
+    el("td", { class: "title" }, e.stop_only ? "[정지 전용]" : (e.title || "-")),
+    el("td", { class: "mono" }, e.stop_only ? "-" : e.start),
+    el("td", { class: "mono" }, e.end),
+    el("td", {}, e.days.length ? "매주 " + e.days.map(d => DAYS[d]).join("") : e.date),
+    el("td", {}, e.stop_only ? "-" : e.transfer ? "O" : "-"),
+    el("td", { class: `st-${e.status}` }, SCHED_STATUS[e.status] || e.status),
+    el("td", {},
+      act(e.enabled ? "중지" : "재개", () => {
+        if (e.enabled && e.status === "active" && !confirm("진행 중인 예약입니다. 중지하면 이 예약이 시작한 녹화도 정지됩니다. 계속할까요?")) return;
+        return api("PATCH", `/api/v1/schedules/${e.id}`, { enabled: !e.enabled });
+      }), " ",
+      act("+10분", () => api("POST", `/api/v1/schedules/${e.id}/extend`)), " ",
+      act("삭제", () => confirm(e.status === "active" ? "진행 중인 예약입니다. 삭제하면 이 예약이 시작한 녹화도 정지됩니다. 삭제할까요?"
+        : "이 예약을 삭제할까요?") && api("DELETE", `/api/v1/schedules/${e.id}`), "danger")))));
+  if (!list.length) SCHED.tbody.append(el("tr", {}, el("td", { colspan: 8, class: "muted" }, "등록된 예약이 없습니다.")));
+}
+
+async function addSchedule() {
+  const f = SCHED.f;
+  const days = f.days.filter(c => c.checked).map(c => Number(c.value));
+  const body = { channel: Number(f.ch.value), title: f.title.value.trim(), transfer: f.transfer.checked,
+    start: f.start.value, end: f.end.value, date: days.length ? "" : f.date.value, days, stop_only: f.stopOnly.checked };
+  if (!body.channel) return toast("채널을 선택하세요", true);
+  if (!body.end || (!body.stop_only && !body.start)) return toast("시작/종료 시각을 입력하세요", true);
+  if (!days.length && !body.date) return toast("반복 요일을 선택하거나 1회성 날짜를 지정하세요", true);
+  try {
+    await api("POST", "/api/v1/schedules", body);
+    toast(`예약 추가: ${chName(body.channel)} ${body.stop_only ? "정지 " + body.end : body.start + "–" + body.end}`);
+    // keep channel/times/days for the next similar entry, clear only title + stop-only (as before)
+    f.title.value = ""; f.stopOnly.checked = false; f.stopOnly.dispatchEvent(new Event("change"));
+  } catch (e) { toast(e.message, true); }
+}
+
+async function deleteCompleted() {
+  const n = SCHEDULES.filter(e => e.status === "completed").length;
+  if (!n) return toast("완료된 예약이 없습니다.");
+  if (!confirm(`완료된 예약 ${n}건을 모두 삭제할까요?`)) return;
+  try { const r = await api("POST", "/api/v1/schedules/delete_completed"); toast(`${r.deleted_count}건 삭제됨`); }
+  catch (e) { toast(e.message, true); }
 }
 
 // ------------------------------------------------------------------ boot
@@ -352,11 +435,15 @@ async function boot() {
     document.getElementById("hostname").textContent = S.info.name;
     document.title = `${S.info.name} — SVCR`;
   } catch { /* server down */ }
-  const sys = new SysPanel(document.getElementById("sysBody"));
+  const sys = window.__sys = new SysPanel(document.getElementById("sysBody"));
   await sys.loadHistory();
   const modeBtn = document.getElementById("sysMode");
   modeBtn.textContent = `표시: ${sys.mode}`;
   modeBtn.onclick = () => { modeBtn.textContent = `표시: ${sys.cycleMode()}`; };
+  const winBtn = document.getElementById("sysWin");
+  winBtn.textContent = `범위: ${sys.windowLabel()}`;
+  winBtn.onclick = () => { winBtn.textContent = `범위: ${sys.cycleWindow()}`; };
+  buildSchedulerCard();
   const collapse = (btnId, panelId, key) => {
     const p = document.getElementById(panelId), b = document.getElementById(btnId);
     const set = v => { p.classList.toggle("collapsed", v); b.textContent = v ? "펼치기" : "접기"; lsSet(key, v); };
@@ -365,6 +452,7 @@ async function boot() {
   };
   collapse("sysToggle", "sysPanel", "ui.sysCollapsed");
   collapse("logToggle", "logPanel", "ui.logCollapsed");
+  collapse("schedToggle", "schedPanel", "ui.schedCollapsed");
 
   const batch = async (action, confirmMsg) => {
     if (confirmMsg && !confirm(confirmMsg)) return;
@@ -377,10 +465,13 @@ async function boot() {
 
   const pills = document.getElementById("pills");
   subscribe(["channels", "sysinfo", "log", "schedules"], {
-    channels: renderChannels,
-    sysinfo: s => sys.update(s),
+    channels: list => { renderChannels(list); fillChannelSelect(list); },
+    sysinfo: s => {
+      sys.update(s);
+      document.getElementById("schedClock").textContent = "서버 " + new Date(s.t * 1000).toLocaleString("sv-SE").slice(0, 19);
+    },
     log: appendLogs,
-    schedules: l => { SCHEDULES = l; },
+    schedules: l => { SCHEDULES = l; renderSchedules(); },
   }, ok => {
     pills.innerHTML = "";
     pills.append(el("span", { class: "pill " + (ok ? "ok" : "bad") }, ok ? "서버 연결" : "서버 끊김"));
@@ -390,7 +481,7 @@ async function boot() {
         el("span", { class: "pill" }, `전송: ${S.info.transfer_method}`));
     }
   });
-  try { SCHEDULES = await api("GET", "/api/v1/schedules"); } catch { /* ignore */ }
+  try { SCHEDULES = await api("GET", "/api/v1/schedules"); renderSchedules(); } catch { /* ignore */ }
   requestAnimationFrame(meterLoop);
 }
 boot();

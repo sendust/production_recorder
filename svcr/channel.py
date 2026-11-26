@@ -67,6 +67,7 @@ class Channel(threading.Thread):
         self.disk_free_gb: Optional[float] = None
         self.transfer: Optional[transfer_mod.TransferStrategy] = None
         self.pending_note = ""
+        self.force_restart = ""     # e.g. stop+start queued together -> new file/session
         self._snap: dict = {}
         self._build_snapshot()
 
@@ -148,6 +149,10 @@ class Channel(threading.Thread):
         if kw.get("delay"):
             self.next_start = max(self.next_start, time.monotonic() + float(kw["delay"]))
         if self.want["record"] and not before["record"]:
+            if self.mode == "record":
+                # a STOP and a new REC arrived before the old recording was closed
+                # (back-to-back schedules, fast clicks): start a fresh file/session
+                self.force_restart = "new recording session"
             self.restarts = 0
             self.next_start = max(self.next_start, time.monotonic())
             self.log.info("[%s] REC requested (%s)", self.name_, self.owner or "manual")
@@ -207,6 +212,9 @@ class Channel(threading.Thread):
                     restart_reason = "input settings changed"
                 elif self.preview is None and self._preview_wanted() and self.ctx.mediamtx_reachable():
                     restart_reason = "preview server is back"
+            elif self.mode == "record" and self.force_restart:
+                restart_reason = self.force_restart
+                self.rec_started = 0.0
             elif self.mode == "record":
                 if self.proc_sig != self._sig("record") or self.proc_test != self.want["test"]:
                     self.pending_note = "settings changed: applied from the next recording"
@@ -271,6 +279,8 @@ class Channel(threading.Thread):
             return
 
         self.preview = preview
+        if preview is not None:
+            self.ctx.mtx.reset_channel(self.id)
         self.proc = FFmpegProcess(cmd, self.name_, self.ctx.ffmpeg_logger(self.id),
                                   on_progress=self._on_progress,
                                   on_open_file=lambda p: self.submit("opened", path=p))
@@ -282,6 +292,7 @@ class Channel(threading.Thread):
             self._schedule_retry(f"cannot exec ffmpeg: {e}")
             return
         self.mode, self.proc_test, self.proc_sig = mode, test, self._sig(mode)
+        self.force_restart = ""
         self.pending_note = ""
         with self._lock:
             self.progress = {}

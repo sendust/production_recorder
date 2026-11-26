@@ -137,3 +137,15 @@ def test_fragmented_only_for_mp4_mov():
     mxf = build_command(CH, record=True, test=False, profile=get_profile("xdcam50"),
                         output_path="/r/x.mxf", fragmented=True)
     assert "-movflags" not in mxf and "-segment_format_options" not in mxf
+
+
+def test_schedule_stop_only_and_validation():
+    from svcr.scheduler import stop_time_for
+    e = validate({"channel": 1, "end": "18:00", "date": "2026-11-26", "stop_only": True, "title": "x"})
+    assert e["start"] == "18:00" and e["title"] == "" and e["transfer"] is None
+    assert stop_time_for(e, datetime(2026, 11, 26).date()) == datetime(2026, 11, 26, 18, 0)
+    assert not active_window(e, datetime(2026, 11, 26, 18, 0))   # never "records"
+    with pytest.raises(ValueError):
+        validate({"channel": 1, "start": "10:00", "end": "10:00", "date": "2026-11-26"})
+    with pytest.raises(ValueError):
+        validate({"channel": 1, "start": "10:00", "end": "11:00"})   # no date and no days

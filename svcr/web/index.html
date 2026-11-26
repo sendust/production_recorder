@@ -22,11 +22,17 @@
 <main>
   <section class="panel" id="sysPanel">
     <div class="hd">시스템 <span class="grow"></span>
+      <button class="small" id="sysWin" title="시간 그래프 범위">범위: 1분</button>
       <button class="small" id="sysMode">표시: overlay</button>
       <button class="small" id="sysToggle">접기</button></div>
     <div class="bd" id="sysBody"></div>
   </section>
   <div class="grid" id="grid"></div>
+  <section class="panel" id="schedPanel" style="margin-top:12px">
+    <div class="hd">예약 녹화 (SCHEDULER) <span class="mono" id="schedClock" style="color:#9ccc65"></span>
+      <span class="grow"></span><button class="small" id="schedToggle">접기</button></div>
+    <div class="bd" id="schedBody"></div>
+  </section>
   <section class="panel" id="logPanel" style="margin-top:12px">
     <div class="hd">로그 <span class="grow"></span><button class="small" id="logToggle">접기</button></div>
     <div class="bd"><div class="log" id="log"></div></div>

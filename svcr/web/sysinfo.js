@@ -1,22 +1,23 @@
 "use strict";
-// Host metrics panel: each metric tile draws its time-series graph and a bar for the
-// current value on the same canvas (overlay mode) to save space.
-// Modes: overlay | bar | graph (stored per browser). Redraw happens only when a sample
-// arrives (1 Hz), never in an animation loop.
+// Host metrics panel. Every tile has the same fixed size: a title line, a value line
+// (both single-line with ellipsis) and a fixed-height canvas, so text length never
+// changes the graph size. In overlay mode the time graph and the current-value bar share
+// the canvas. The backend keeps 10 min of samples; the visible window is 1/5/10 min
+// (default 1 min). Redraw only when a sample arrives (1 Hz), never in an animation loop.
 
 const SYS_COLORS = { cpu: "#3d8bfd", mem: "#a970ff", gpu: "#22b45a", enc: "#f0a020", rx: "#3dc7fd", tx: "#ff7a59" };
+const SYS_WINDOWS = [60, 300, 600];
 
 class SysPanel {
   constructor(root, opts = {}) {
     this.root = root;
     this.compact = !!opts.compact;
     this.mode = lsGet("sys.mode", "overlay");
+    this.windowSec = lsGet("sys.window", 60);
     this.hist = [];
-    this.maxPts = 600;
     this.tiles = {};
     this.grid = el("div", { class: "sys-grid" + (this.compact ? " compact" : "") });
-    this.disks = el("div", { class: "disks" });
-    root.append(this.grid, this.disks);
+    root.append(this.grid);
     window.addEventListener("resize", () => this.redraw());
   }
 
@@ -32,16 +33,33 @@ class SysPanel {
     return this.mode;
   }
 
-  tile(key, title) {
+  cycleWindow() {
+    this.windowSec = SYS_WINDOWS[(SYS_WINDOWS.indexOf(this.windowSec) + 1) % SYS_WINDOWS.length];
+    lsSet("sys.window", this.windowSec);
+    this.redraw();
+    return this.windowLabel();
+  }
+
+  windowLabel() { return this.windowSec >= 60 ? `${this.windowSec / 60}분` : `${this.windowSec}초`; }
+
+  tile(key, kind = "graph") {
     if (!this.tiles[key]) {
-      const val = el("b", {}, "-");
-      const cv = el("canvas");
-      const node = el("div", { class: "metric" }, el("div", { class: "t" }, el("span", {}, title), val), cv);
+      const name = el("span", { class: "nm" }), sub = el("span", { class: "sub" });
+      const val = el("div", { class: "v" });
+      const body = kind === "graph" ? el("canvas") : el("div", { class: "dk" });
+      const node = el("div", { class: "metric" + (kind === "disk" ? " disk-tile" : "") },
+        el("div", { class: "t" }, name, sub), val, body);
       this.grid.append(node);
-      this.tiles[key] = { node, val, cv, seen: true };
+      this.tiles[key] = { node, name, sub, val, body, kind };
     }
-    this.tiles[key].seen = true;
-    return this.tiles[key];
+    const t = this.tiles[key];
+    t.seen = true;
+    return t;
+  }
+
+  setText(t, name, sub, val, title) {
+    t.name.textContent = name; t.sub.textContent = sub || ""; t.val.textContent = val;
+    t.node.title = title || `${name} ${sub || ""}\n${val}`;
   }
 
   update(s) {
@@ -50,47 +68,66 @@ class SysPanel {
     this.hist.push({ t: s.t, cpu: s.cpu, mem: s.mem, gpu: s.gpus && s.gpus[0] ? s.gpus[0].util : null,
       enc: s.gpus && s.gpus[0] ? s.gpus[0].enc : null,
       net: Object.fromEntries(Object.entries(s.nics || {}).map(([n, v]) => [n, [v.rx, v.tx]])) });
-    if (this.hist.length > this.maxPts) this.hist.splice(0, this.hist.length - this.maxPts);
+    if (this.hist.length > 700) this.hist.splice(0, this.hist.length - 700);
     this.redraw();
-    this.renderDisks(s.disks || []);
   }
 
   redraw() {
     const s = this.last;
     if (!s) return;
     for (const t of Object.values(this.tiles)) t.seen = false;
-    const H = this.hist;
-    let t = this.tile("cpu", `CPU (${s.cores || "?"} cores, load ${s.load ? s.load.toFixed(1) : "-"})`);
-    t.val.textContent = `${s.cpu.toFixed(0)}%`;
-    this.draw(t.cv, [{ data: H.map(h => h.cpu), color: SYS_COLORS.cpu }], 100, s.cpu / 100);
+    const tEnd = s.t, tStart = tEnd - this.windowSec;
+    const H = this.hist.filter(h => h.t >= tStart);
+    const series = (f, color) => ({ pts: H.map(h => [h.t, f(h)]), color });
 
-    t = this.tile("mem", "RAM");
-    t.val.textContent = `${s.mem.toFixed(0)}%  ${fmt.bytes(s.mem_used)} / ${fmt.bytes(s.mem_total)}`;
-    this.draw(t.cv, [{ data: H.map(h => h.mem), color: SYS_COLORS.mem }], 100, s.mem / 100);
+    let t = this.tile("cpu");
+    this.setText(t, "CPU", `${s.cores || "?"} cores · load ${s.load ? s.load.toFixed(1) : "-"}`, `${s.cpu.toFixed(0)}%`);
+    this.draw(t.body, [series(h => h.cpu, SYS_COLORS.cpu)], 100, tStart, tEnd, [s.cpu / 100]);
+
+    t = this.tile("mem");
+    this.setText(t, "RAM", `${fmt.bytes(s.mem_total)}`, `${s.mem.toFixed(0)}%  ${fmt.bytes(s.mem_used)} 사용`);
+    this.draw(t.body, [series(h => h.mem, SYS_COLORS.mem)], 100, tStart, tEnd, [s.mem / 100]);
 
     (s.gpus || []).forEach((g, i) => {
-      t = this.tile(`gpu${i}`, `GPU${i} ${g.name || ""}`);
-      t.val.textContent = `${(g.util ?? 0).toFixed(0)}%  ENC ${(g.enc ?? 0).toFixed(0)}%  ${g.temp ?? "-"}°C`;
-      const series = i === 0 ? [{ data: H.map(h => h.gpu), color: SYS_COLORS.gpu },
-        { data: H.map(h => h.enc), color: SYS_COLORS.enc }] : [];
-      this.draw(t.cv, series, 100, (g.util || 0) / 100, (g.enc || 0) / 100);
+      t = this.tile(`gpu${i}`);
+      this.setText(t, `GPU${i}`, g.name || "", `${(g.util ?? 0).toFixed(0)}%  ENC ${(g.enc ?? 0).toFixed(0)}%  ${g.temp ?? "-"}°C`);
+      const ser = i === 0 ? [series(h => h.gpu, SYS_COLORS.gpu), series(h => h.enc, SYS_COLORS.enc)] : [];
+      this.draw(t.body, ser, 100, tStart, tEnd, [(g.util || 0) / 100, (g.enc || 0) / 100], [SYS_COLORS.gpu, SYS_COLORS.enc]);
     });
 
     for (const [n, v] of Object.entries(s.nics || {})) {
-      t = this.tile(`nic:${n}`, `NIC ${n}${v.speed ? " (" + fmt.bps(v.speed) + ")" : ""}`);
-      t.val.textContent = `↓${fmt.bps(v.rx)} ↑${fmt.bps(v.tx)}`;
-      const rx = H.map(h => h.net && h.net[n] ? h.net[n][0] : null);
-      const tx = H.map(h => h.net && h.net[n] ? h.net[n][1] : null);
-      const peak = Math.max(1e6, ...rx.filter(x => x !== null), ...tx.filter(x => x !== null));
+      t = this.tile(`nic:${n}`);
+      const ip = (v.ipv4 || []).join(", ") || "IP 없음";
+      this.setText(t, `NIC ${n}`, ip, `↓${fmt.bps(v.rx)}  ↑${fmt.bps(v.tx)}${v.speed ? "  / " + fmt.bps(v.speed) : ""}`);
+      const rx = series(h => h.net && h.net[n] ? h.net[n][0] : null, SYS_COLORS.rx);
+      const tx = series(h => h.net && h.net[n] ? h.net[n][1] : null, SYS_COLORS.tx);
+      const peak = Math.max(1e6, ...rx.pts.concat(tx.pts).map(p => p[1] || 0));
       const scale = v.speed || peak * 1.2;
-      this.draw(t.cv, [{ data: rx, color: SYS_COLORS.rx }, { data: tx, color: SYS_COLORS.tx }], scale,
-        v.rx / scale, v.tx / scale);
+      this.draw(t.body, [rx, tx], scale, tStart, tEnd, [v.rx / scale, v.tx / scale], [SYS_COLORS.rx, SYS_COLORS.tx]);
     }
+
+    (s.disks || []).forEach((d, i) => {
+      t = this.tile(`disk:${d.paths.join("|")}`, "disk");
+      const pct = d.total ? (1 - d.free / d.total) * 100 : 0;
+      const roles = d.roles.map(r => r === "rec" ? "REC" : "TARGET").join("+") || "-";
+      this.setText(t, d.paths.join(", "), roles,
+        d.ok ? `여유 ${fmt.bytes(d.free)} / ${fmt.bytes(d.total)}` : `오류: ${d.error}`,
+        `${d.paths.join("\n")}\n${roles}${d.stale ? " (응답 지연)" : ""}`);
+      const nCh = new Set(d.recording.map(r => r.name)).size;
+      const est = d.est_sec !== null && d.est_sec !== undefined
+        ? `녹화 가능 ${fmt.longDur(d.est_sec)} · ${nCh}ch ${d.rate_mbps.toFixed(0)} Mbps`
+        : `전체 ${d.channels_all}ch 녹화 시 ${d.est_all_sec ? fmt.longDur(d.est_all_sec) : "-"}`;
+      const cls = pct > 95 ? "full" : pct > 85 ? "hi" : "";
+      t.body.replaceChildren(el("div", { class: "bar" }, el("i", { class: cls, style: `width:${pct.toFixed(1)}%` })),
+        el("div", { class: "est" + (d.est_sec ? " on" : "") }, est),
+        el("div", { class: "muted" }, `${(100 - pct).toFixed(1)}% 남음${d.stale ? " · 응답 지연" : ""}`));
+    });
+
     for (const [k, tl] of Object.entries(this.tiles)) if (!tl.seen) { tl.node.remove(); delete this.tiles[k]; }
   }
 
-  // series values are in [0, max]; bars are fractions 0..1
-  draw(cv, series, max, ...bars) {
+  // series: [{pts: [[t, v]], color}], values in [0, max]; bars: fractions 0..1
+  draw(cv, series, max, tStart, tEnd, bars, barColors) {
     const dpr = window.devicePixelRatio || 1;
     const w = cv.clientWidth, h = cv.clientHeight;
     if (!w || !h) return;
@@ -103,7 +140,7 @@ class SysPanel {
     c.fillStyle = "#0b0e12"; c.fillRect(0, 0, w, h);
     const showBar = this.mode !== "graph", showGraph = this.mode !== "bar" && !this.compact;
     if (showBar) {
-      const colors = series.length ? series.map(s => s.color) : [SYS_COLORS.gpu, SYS_COLORS.enc];
+      const colors = barColors || series.map(s => s.color);
       const bh = h / bars.length;
       bars.forEach((b, i) => {
         const frac = Math.max(0, Math.min(1, b || 0));
@@ -111,45 +148,26 @@ class SysPanel {
         c.fillRect(0, i * bh + (showGraph ? 0 : 1), w * frac, bh - (showGraph ? 0 : 2));
       });
     }
-    if (showGraph) {
-      for (const s of series) {
-        const n = this.maxPts, d = s.data, off = n - d.length;
-        c.beginPath();
-        let started = false;
-        d.forEach((v, i) => {
-          if (v === null || v === undefined) return;
-          const x = ((off + i) / (n - 1)) * w, y = h - Math.min(1, v / max) * (h - 2) - 1;
-          if (!started) { c.moveTo(x, y); started = true; } else c.lineTo(x, y);
-        });
-        c.strokeStyle = s.color; c.lineWidth = 1.4; c.stroke();
-      }
-    }
     if (!this.compact) {
-      c.fillStyle = "#ffffff22";
+      c.fillStyle = "#ffffff1c";
       for (const g of [0.25, 0.5, 0.75]) c.fillRect(0, Math.round(h * g), w, 1);
     }
-  }
-
-  renderDisks(disks) {
-    this.disks.innerHTML = "";
-    for (const d of disks) {
-      const pct = d.total ? (1 - d.free / d.total) * 100 : 0;
-      const cls = pct > 95 ? "full" : pct > 85 ? "hi" : "";
-      const roles = d.roles.map(r => r === "rec" ? "REC" : "TARGET").join("+");
-      const nCh = new Set(d.recording.map(r => r.name)).size;
-      const recs = d.recording.length
-        ? `녹화중 ${nCh}ch · ${[...new Set(d.recording.map(r => r.codec))].join(", ")} · 쓰기 ${d.rate_mbps.toFixed(0)} Mbps${d.recording.length > nCh ? " (녹화+전송)" : ""}`
-        : "녹화 없음";
-      const est = d.est_sec !== null && d.est_sec !== undefined
-        ? el("span", {}, "남은 녹화 가능 ", el("b", {}, fmt.longDur(d.est_sec)))
-        : el("span", { class: "muted" }, `전체 ${d.channels_all}ch 녹화 시 `,
-            el("b", {}, d.est_all_sec ? fmt.longDur(d.est_all_sec) : "-"));
-      this.disks.append(el("div", { class: "disk" },
-        el("div", {}, el("div", { class: "mono" }, d.paths.join(", ")),
-          el("div", { class: "muted" }, roles, d.ok ? "" : ` · 오류: ${d.error}`, d.stale ? " · (응답 지연)" : "")),
-        el("div", {}, el("div", { class: "bar" }, el("i", { class: cls, style: `width:${pct.toFixed(1)}%` })),
-          el("div", { class: "muted" }, `여유 ${fmt.bytes(d.free)} / ${fmt.bytes(d.total)} (${(100 - pct).toFixed(1)}%)`)),
-        el("div", { class: "est" }, est, el("div", { class: "muted" }, recs))));
+    if (showGraph) {
+      const span = Math.max(1, tEnd - tStart);
+      for (const s of series) {
+        c.beginPath();
+        let started = false, prevT = null;
+        for (const [t, v] of s.pts) {
+          if (v === null || v === undefined) { started = false; continue; }
+          if (prevT !== null && t - prevT > 5) started = false;   // gap in data
+          const x = ((t - tStart) / span) * w, y = h - Math.min(1, v / max) * (h - 2) - 1;
+          if (!started) { c.moveTo(x, y); started = true; } else c.lineTo(x, y);
+          prevT = t;
+        }
+        c.strokeStyle = s.color; c.lineWidth = 1.4; c.stroke();
+      }
+      c.fillStyle = "#8b94a3"; c.font = "9px monospace"; c.textAlign = "left";
+      c.fillText(`-${this.windowLabel()}`, 3, h - 3);
     }
   }
 }

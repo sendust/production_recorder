@@ -114,9 +114,37 @@ class MediaMTXSync(threading.Thread):
             with urllib.request.urlopen(req, timeout=3) as r:
                 raw = r.read()
         except urllib.error.HTTPError as e:
-            self.api_ok = False
+            if e.code != 404:
+                self.api_ok = False
             raise RuntimeError(f"{method} {url}: HTTP {e.code} {e.read()[:200]!r}") from None
         return json.loads(raw) if raw.strip() else {}
+
+    def reset_channel(self, ch_id: int) -> None:
+        """Re-create the channel's 5 paths right before a new ffmpeg starts.
+
+        A udp+mpegts source keeps the previous stream's state after ffmpeg restarts
+        (monitor -> record and back), so viewers see a frozen frame until MediaMTX times
+        the source out (~20 s measured). Deleting and re-adding the paths drops the old
+        WebRTC sessions at once; the browser reader reconnects to the new stream within
+        a few seconds. Called from the channel's own thread (blocking HTTP is fine there).
+        """
+        cfg = self.engine.config.get()
+        m = cfg["mediamtx"]
+        if not (self.reachable and m.get("api_url")):
+            return
+        api = m["api_url"].rstrip("/")
+        prefix = f"{m['path_prefix']}{ch_id}_"
+        for name, src in desired_paths(cfg).items():
+            if not name.startswith(prefix):
+                continue
+            try:
+                try:
+                    self._req("DELETE", f"{api}/v3/config/paths/delete/{name}")
+                except RuntimeError:
+                    pass  # not registered yet
+                self._req("POST", f"{api}/v3/config/paths/add/{name}", {"source": src})
+            except Exception as e:
+                log.warning("MediaMTX path reset failed for %s: %s", name, e)
 
     def status(self) -> dict:
         return {"reachable": self.reachable, "api_ok": self.api_ok, "last_error": self.last_error}

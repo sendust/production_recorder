@@ -20,6 +20,8 @@ import threading
 import time
 from typing import Dict, List, Optional
 
+import socket
+
 import psutil
 
 log = logging.getLogger("svcr.sysinfo")
@@ -111,13 +113,15 @@ class SysMonitor(threading.Thread):
         self.gpu.start()
         psutil.cpu_percent(None)
         prev_net, prev_t = psutil.net_io_counters(pernic=True), time.monotonic()
-        nic_stats, nic_refresh = {}, 0.0
+        nic_stats, nic_ips, nic_refresh = {}, {}, 0.0
         while not self._halt.wait(self.interval):
             try:
                 now = time.monotonic()
                 if now - nic_refresh > 10:
                     nic_stats = {n: s for n, s in psutil.net_if_stats().items()
                                  if s.isup and not n.startswith(_SKIP_NIC)}
+                    nic_ips = {n: [a.address for a in addrs if a.family == socket.AF_INET]
+                               for n, addrs in psutil.net_if_addrs().items()}
                     nic_refresh = now
                 net = psutil.net_io_counters(pernic=True)
                 dt = max(now - prev_t, 1e-3)
@@ -126,7 +130,8 @@ class SysMonitor(threading.Thread):
                     if n in net and n in prev_net:
                         nics[n] = {"rx": (net[n].bytes_recv - prev_net[n].bytes_recv) * 8 / dt,
                                    "tx": (net[n].bytes_sent - prev_net[n].bytes_sent) * 8 / dt,
-                                   "speed": st.speed * 1e6 if st.speed else 0}
+                                   "speed": st.speed * 1e6 if st.speed else 0,
+                                   "ipv4": nic_ips.get(n, [])}
                 prev_net, prev_t = net, now
                 vm = psutil.virtual_memory()
                 gpus = [dict(g) for _, g in sorted(self.gpu.latest.items())
