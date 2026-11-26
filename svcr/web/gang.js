@@ -73,10 +73,9 @@ function targets() {
     .filter(t => HOSTS.some(h => h.id === t.host));
 }
 
-async function send(action, value, confirmMsg) {
+async function send(action, value) {
   const t = targets();
   if (!t.length) return toast("선택된 채널이 없습니다", true);
-  if (confirmMsg && !confirm(`${confirmMsg} (${t.length}채널)`)) return;
   const res = document.getElementById("result");
   try {
     const r = await api("POST", "/api/v1/gang/command", { targets: t, action, value });
@@ -150,10 +149,10 @@ async function removeHost(id) {
   document.getElementById("addHost").onclick = () => hostDialog(null);
   document.getElementById("selAll").onclick = () => { HOSTS.forEach(h => h.channels.forEach(c => SEL.add(key(h.id, c.id)))); saveSel(); render(); };
   document.getElementById("selNone").onclick = () => { SEL.clear(); saveSel(); render(); };
-  for (const b of document.querySelectorAll("[data-act]")) b.onclick = () => send(b.dataset.act, null, b.dataset.confirm);
+  for (const b of document.querySelectorAll("[data-act]")) b.onclick = () => send(b.dataset.act, null);
   document.getElementById("applyTarget").onclick = () => {
     const p = document.getElementById("targetPath").value.trim();
     if (!p.startsWith("/")) return toast("절대 경로를 입력하세요", true);
-    send("set_target_path", p, `target path 를 '${p}' 로 변경할까요?`);
+    send("set_target_path", p);
   };
 })();
