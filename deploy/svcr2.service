@@ -1,0 +1,42 @@
+# SVCR 2.0 (svcr2026_allnew) systemd unit
+#
+# 설치:
+#   sudo cp /home/sendust/svcr2026_allnew/deploy/svcr2.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl disable --now svcr2026     # 기존 서버 (DeckLink 를 같이 쓸 수 없음)
+#   sudo systemctl enable --now svcr2
+#   journalctl -u svcr2 -f
+# 되돌리기:
+#   sudo systemctl disable --now svcr2 && sudo systemctl enable --now svcr2026
+
+[Unit]
+Description=SVCR 2.0 multichannel DeckLink recorder (svcr2026_allnew)
+Documentation=file:///home/sendust/svcr2026_allnew/README.md
+After=network-online.target remote-fs.target mediamtx.service
+Wants=network-online.target mediamtx.service
+# DeckLink 입력은 한 프로세스만 열 수 있다: 기존 서버와 동시에 실행되지 않게 한다.
+# (svcr2 를 시작하면 svcr2026 이 정지되고, 반대도 마찬가지)
+Conflicts=svcr2026.service
+
+[Service]
+Type=simple
+# svcr2026 / gang_control 과 같이 root 로 실행: 녹화/전송 경로(SAN/NAS 마운트)가 root 소유
+User=root
+WorkingDirectory=/home/sendust/svcr2026_allnew
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/sendust/svcr2026_allnew/.venv/bin/python -m svcr -c /home/sendust/svcr2026_allnew/config.json
+
+# 정지: SIGINT 는 메인 프로세스에만 보낸다(mixed). 서버가 채널마다 ffmpeg 에 'q' 를 보내
+# MXF footer / MOV moov 를 정상 기록하고, 진행 중인 전송을 마무리(최대 30초)한 뒤 종료한다.
+# ffmpeg 에 직접 신호가 가면 자동 재시작 로직과 경합하므로 control-group 모드는 쓰지 않는다.
+KillSignal=SIGINT
+KillMode=mixed
+# graceful_stop_sec(20) + 전송 마무리(30) + 여유
+TimeoutStopSec=90
+
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

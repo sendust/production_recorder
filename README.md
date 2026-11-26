@@ -68,7 +68,7 @@ cp config.example.json config.json     # 또는 빈 상태로 시작해서 웹 �
 
 MediaMTX API 를 쓸 수 없으면 `GET /api/v1/mediamtx/yaml` 결과를 mediamtx.yml 의 `paths:` 에 넣으면 됩니다.
 
-서비스 등록: `svcr.service` 참고 (`KillSignal=SIGINT` → 모든 채널 파일을 정상 마무리한 뒤 종료).
+서비스 등록: `deploy/svcr2.service` (설치 방법은 파일 머리말). 기존 `svcr2026.service` 와 `Conflicts=` 로 묶여 있어 동시에 실행되지 않음.
 
 ## 채널 상태와 제어
 
