@@ -293,7 +293,7 @@ class Scheduler(threading.Thread):
                             e["title"], e["channel"], ch.owner or "manual")
                 continue
             log.info("schedule start: ch%s '%s' until %s", e["channel"], e["title"], w[1].strftime("%H:%M"))
-            if e["transfer"] is not None:
-                self.engine.command(e["channel"], "transfer_on" if e["transfer"] else "transfer_off",
-                                    source=owner)
-            self.engine.command(e["channel"], "rec_start", e["title"] or None, source=owner)
+            # the transfer setting travels with rec_start: a separate transfer_off would be
+            # refused while the previous (back-to-back) recording is still closing
+            self.engine.command(e["channel"], "rec_start", e["title"] or None, source=owner,
+                                transfer=e["transfer"])

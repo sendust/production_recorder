@@ -19,6 +19,23 @@ function meterLoop(ts) {
   requestAnimationFrame(meterLoop);
 }
 
+// Enter applies the input — also while a Korean IME is composing: the Enter that ends the
+// composition arrives as keydown with isComposing (value not final yet), so wait for
+// compositionend and apply once.
+function onEnter(input, fn) {
+  let pending = false, last = 0;
+  const fire = () => { const t = Date.now(); if (t - last < 300) return; last = t; fn(); };
+  input.addEventListener("keydown", e => {
+    if (e.key !== "Enter" && e.keyCode !== 13) return;
+    e.preventDefault();
+    if (e.isComposing || e.keyCode === 229) { pending = true; return; }
+    fire();
+  });
+  input.addEventListener("compositionend", () => {
+    if (pending) { pending = false; setTimeout(fire, 0); }
+  });
+}
+
 // ------------------------------------------------------------------ card
 class Card {
   constructor(snap) {
@@ -42,7 +59,7 @@ class Card {
     this.badge = el("span", { class: "badge" });
     this.meters = el("canvas", { class: "meters" });
     this.fileEl = el("div", { class: "file" });
-    this.statsEl = el("div", { class: "muted mono" });
+    this.statsEl = el("div", { class: "stats" });
     this.xferEl = el("div");
     this.reasonEl = el("div", { class: "reason" });
 
@@ -51,8 +68,8 @@ class Card {
     this.tagBtn = el("button", { class: "small", onclick: () => this.applyTag() }, "태그 적용");
     this.tagNote = el("span", { class: "muted", style: "font-size:11px" });
     this.tagInput.addEventListener("input", () => this.markTagDirty());
+    onEnter(this.tagInput, () => this.applyTag());
     this.tagInput.addEventListener("keydown", e => {
-      if (e.key === "Enter") this.applyTag();
       if (e.key === "Escape") { this.tagInput.value = this.snap.tag || ""; this.markTagDirty(); this.tagInput.blur(); }
     });
 
@@ -127,9 +144,13 @@ class Card {
     this.monChk.input.checked = s.monitor;
     this.testChk.input.checked = s.test;
     this.xferChk.input.checked = s.transfer && s.transfer_allowed;
-    this.xferChk.input.disabled = !s.transfer_allowed;
-    this.xferChk.label.classList.toggle("disabled", !s.transfer_allowed);
-    this.xferChk.label.title = s.transfer_allowed ? `→ ${s.target_path || "(target 미지정)"}` : "이 코덱은 전송 불가";
+    // during a recording transfer can be switched on (rate-limited catch-up) but not off
+    const xferLocked = s.record && s.transfer;
+    this.xferChk.input.disabled = !s.transfer_allowed || xferLocked;
+    this.xferChk.label.classList.toggle("disabled", !s.transfer_allowed || xferLocked);
+    this.xferChk.label.title = !s.transfer_allowed ? "이 코덱은 전송 불가"
+      : `→ ${s.target_path || "(target 미지정)"}` + (xferLocked ? "\n녹화 중에는 전송을 끌 수 없습니다 (녹화 정지 후 변경)"
+        : s.record ? "\n녹화 중에 켜면 이미 녹화된 부분은 속도 제한을 걸고 전송" : "");
 
     const f = s.current_file ? s.current_file.split("/").pop() : (s.files[0] ? s.files[0].path.split("/").pop() : "");
     this.fileEl.textContent = f ? (s.current_file ? "● " : "") + f : "-";
@@ -154,6 +175,8 @@ class Card {
       const j = xs.jobs[xs.jobs.length - 1];
       this.xferEl.append(el("div", { class: "row muted" },
         el("span", {}, `전송 ${j.state} ${j.pct}% ${j.rate_mbps ? j.rate_mbps + " Mbps" : ""}`),
+        j.limit_mbps && j.state !== "done" ? el("span", { class: "xfer-lim", title: "녹화 중에 켠 전송: 속도 제한 (설정 > 녹화)" },
+          `제한 ${j.limit_mbps} Mbps`) : null,
         j.error ? el("span", { style: "color:#ff6b6b" }, j.error) : null),
         el("div", { class: "xfer" }, el("i", { style: `width:${j.pct}%` })));
     }
@@ -508,6 +531,21 @@ async function boot() {
   document.getElementById("stopAll").onclick = () => batch("rec_stop");
   document.getElementById("monAll").onclick = () => batch("monitor_on");
   document.getElementById("monNone").onclick = () => batch("monitor_off");
+  const tagAll = document.getElementById("tagAll");
+  const applyTagAll = async () => {
+    const v = tagAll.value.trim();
+    try {
+      const r = await api("POST", "/api/v1/batch", { channels: "all", action: "set_tag", value: v });
+      const n = r.results.filter(x => x.ok).length;
+      const recN = Object.values(S.cards).filter(c => c.snap && c.snap.record).length;
+      toast(`${n}개 채널 태그 ${v ? `'${v}'` : "삭제"}${recN ? ` — 녹화 중인 ${recN}개 채널은 다음 녹화부터` : ""}`);
+      tagAll.value = ""; tagAll.classList.remove("dirty");
+      for (const c of Object.values(S.cards)) { c.tagInput.classList.remove("dirty"); c.tagInput.value = v; c.markTagDirty(); }
+    } catch (e) { toast(e.message, true); }
+  };
+  tagAll.addEventListener("input", () => tagAll.classList.toggle("dirty", !!tagAll.value));
+  onEnter(tagAll, applyTagAll);
+  document.getElementById("tagAllBtn").onclick = applyTagAll;
 
   const pills = document.getElementById("pills");
   subscribe(["channels", "sysinfo", "log", "schedules"], {

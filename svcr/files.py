@@ -1,8 +1,10 @@
-"""File manager for the recording folders (rec_path of the channels).
+"""File manager for the recording folders (rec_path of the channels) and the
+operator's favourite folders (config files.favorites).
 
 Safety rules (the server runs as root):
-- Every path is resolved (realpath) and must stay inside one of the configured rec_path
-  roots; the roots themselves cannot be renamed, moved or deleted.
+- Every path is resolved (realpath) and must stay inside one of the configured roots
+  (rec_path folders + favourites); the roots themselves cannot be renamed, moved or deleted.
+  System folders cannot be favourites (config.FAVORITE_DENY).
 - Files that are being written (a channel's current file, mtime within RECORDING_WINDOW)
   or read by an active transfer are "busy" and cannot be moved/renamed/deleted.
 - Moves use rename only (same filesystem), so a request never turns into a long copy.
@@ -48,16 +50,28 @@ class FileManager:
             r["channels"].append(ch["name"])
         return sorted(out.values(), key=lambda r: r["path"])
 
+    def favorites(self) -> List[dict]:
+        out = []
+        for f in self.engine.config.section("files").get("favorites", []):
+            out.append({"name": f["name"], "path": f["path"], "real": os.path.realpath(f["path"]),
+                        "exists": os.path.isdir(f["path"])})
+        return out
+
+    def _all_roots(self) -> List[str]:
+        roots = [r["path"] for r in self.roots()] + [f["real"] for f in self.favorites()]
+        # longest first: a favourite inside a rec_path resolves to the more specific root
+        return sorted(set(roots), key=len, reverse=True)
+
     def _resolve(self, path: str, must_exist: bool = True) -> tuple:
-        """Return (realpath, root). Raise FileError if outside every root."""
+        """Return (realpath, root). Raise FileError if outside every root
+        (rec_path of the channels + file-explorer favourites)."""
         real = os.path.realpath(path or "/")
-        for r in self.roots():
-            root = r["path"]
+        for root in self._all_roots():
             if real == root or real.startswith(root.rstrip("/") + "/"):
                 if must_exist and not os.path.exists(real):
                     raise FileError(f"없는 경로: {path}", 404)
                 return real, root
-        raise FileError("녹화 폴더(rec_path) 밖의 경로는 다룰 수 없습니다", 403)
+        raise FileError("녹화 폴더(rec_path)나 즐겨찾기 밖의 경로는 다룰 수 없습니다", 403)
 
     def _busy_paths(self) -> set:
         busy = set()
@@ -186,6 +200,13 @@ class FileManager:
             except (FileError, OSError) as e:
                 results.append({"path": p, "ok": False, "error": str(e)})
         return results
+
+    def open_for_read(self, path: str) -> str:
+        """Path of a regular file inside the roots, for HTTP (Range) playback."""
+        real, _ = self._resolve(path)
+        if not os.path.isfile(real):
+            raise FileError("파일이 아닙니다", 404)
+        return real
 
     # ------------------------------------------------------------------ browse (folders only)
     @staticmethod

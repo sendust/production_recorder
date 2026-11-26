@@ -30,8 +30,42 @@ function bind(obj, key, type, opts = {}) {
   return input;
 }
 
+// one setting = one row: key cell (name + "?" help balloon) | value cell
 function field(label, input, help) {
-  return el("label", { class: "f" }, label, input, help ? el("span", { class: "h" }, help) : null);
+  return el("div", { class: "kv" },
+    el("div", { class: "k" }, el("span", {}, label), help ? helpTip(help) : null),
+    el("div", { class: "v" }, input));
+}
+
+// DeckLink input formats of the channel's device, cached per device name
+const FORMATS = {};
+async function deviceFormats(device) {
+  if (!device) throw new Error("DeckLink 입력을 먼저 선택하세요");
+  if (!FORMATS[device]) FORMATS[device] = api("GET", `/api/v1/devices/decklink/formats?device=${encodeURIComponent(device)}`)
+    .catch(e => { delete FORMATS[device]; throw e; });
+  return FORMATS[device];
+}
+
+function formatField(ch) {
+  const listId = `fmts_${ch.id}_${Math.random().toString(36).slice(2, 7)}`;
+  const dl = el("datalist", { id: listId });
+  const input = bind(ch, "format_code", "text");
+  input.setAttribute("list", listId);
+  input.addEventListener("focus", async () => {
+    try {
+      const f = await deviceFormats(ch.device);
+      dl.replaceChildren(...f.map(x => el("option", { value: x.code }, x.description)));
+    } catch { /* tooltip shows the error */ }
+  });
+  const tip = async () => {
+    const f = await deviceFormats(ch.device);
+    return el("div", {},
+      el("div", {}, el("b", {}, ch.device), ` 가 지원하는 입력 포맷 ${f.length}개 (format_code — 설명)`),
+      el("table", {}, ...f.map(x => el("tr", { class: x.code === ch.format_code ? "cur" : "" },
+        el("td", {}, x.code), el("td", {}, x.description)))),
+      el("div", { style: "margin-top:6px" }, "입력칸에 코드를 직접 쓰거나 목록에서 고르세요. 1080i59.94 = Hi59"));
+  };
+  return field("입력 포맷 (format_code)", el("span", { style: "display:contents" }, input, dl), tip);
 }
 
 function pathInput(obj, key, onchange) {
@@ -64,7 +98,7 @@ function channelEditor(ch) {
   const codecInfo = () => META.codecs.find(c => c.id === ch.codec) || {};
   const proresRow = el("span");
   const fragRow = el("span");
-  const xferNote = el("span", { class: "h" });
+  const xferNote = el("span");
   const refresh = () => {
     example.textContent = exampleName(ch);
     proresRow.style.display = codecInfo().prores ? "" : "none";
@@ -94,7 +128,7 @@ function channelEditor(ch) {
         if (!confirm(`채널 ${ch.name} 을(를) 삭제할까요?`)) return;
         CFG.channels.splice(CFG.channels.indexOf(ch), 1); setDirty(true); renderChannels();
       } }, "삭제")),
-    el("div", { class: "bd form" },
+    el("div", { class: "bd kvgrid" },
       field("DeckLink 입력", devSel),
       field("녹화 코덱", bind(ch, "codec", "select", {
         options: META.codecs.map(c => ({ value: c.id, label: c.label })), onchange: refresh })),
@@ -106,18 +140,18 @@ function channelEditor(ch) {
         "끄면(기본): 일반 MP4/MOV — 편집기 호환성 최상, 단 비정상 종료 시 파일 전체를 열 수 없음. " +
         "일부 편집기(특히 Avid)는 fragmented 파일을 못 읽을 수 있으니 사용 전 확인")), fragRow),
       field("녹화 경로 (rec_path)", pathInput(ch, "rec_path")),
-      field("전송 경로 (target_path)", pathInput(ch, "target_path"), xferNote),
+      field("전송 경로 (target_path)", pathInput(ch, "target_path"), () => xferNote.textContent),
       field("파일명 prefix", bind(ch, "prefix", "text", { onchange: refresh, placeholder: "예: SBS" }), "{prefix} 위치에 'prefix_' 로 들어감"),
       field("세그먼트 녹화", el("label", { class: "chk" }, bind(ch, "segment_enabled", "bool"), "파일 나누기 사용")),
       field("세그먼트 주기 (분)", bind(ch, "segment_minutes", "number", { step: "1" })),
-      field("입력 포맷 (format_code)", bind(ch, "format_code", "text"), "1080i59.94 = Hi59"),
+      formatField(ch),
       field("오디오 입력 비트", bind(ch, "audio_depth", "select", {
         options: [{ value: 16, label: "16 bit (기본)" }, { value: 32, label: "32 bit (24bit 소스 보존)" }],
         onchange: () => { ch.audio_depth = Number(ch.audio_depth); } }),
         "DeckLink 에서 받는 오디오 정밀도. 16bit: 기존과 동일, 24bit SDI 오디오의 하위 8bit 가 잘림. " +
         "32bit: SDI 오디오 24bit 그대로 받아 PCM 24bit 녹화에 손실 없음 (XDCAM EX 는 저장이 16bit 라 효과 없음, AC3 는 영향 미미)"),
       field("추가 입력 옵션", bind(ch, "input_extra", "text", { placeholder: "예: -raw_format yuv422p10" }), "고급: ffmpeg decklink 입력 옵션"),
-      field("파일명 예시", example)));
+      field("파일명 예시", example, "현재 설정과 지금 시각으로 만든 파일명 (태그는 비어 있다고 가정)")));
   refresh();
   return box;
 }
@@ -153,6 +187,11 @@ function renderGlobal() {
   document.getElementById("fRecording").replaceChildren(
     field("파일명 규칙", bind(r, "filename_template", "text", { onchange: renderChannels }), tmplHelp),
     field("최소 여유 공간 (GB)", bind(r, "min_free_gb", "number"), "이하로 떨어지면 녹화 자동 정지 / 전송 시작 안 함"),
+    field("녹화 중 전송 시작 속도 제한 (Mbps)", bind(r, "transfer_limit_mbps", "number", { step: "10" }),
+      "녹화가 이미 진행 중일 때 '전송'을 켜면, 그때까지 녹화된 부분을 따라잡느라 디스크를 최대 속도로 읽게 되어 " +
+      "녹화 쓰기를 방해할 수 있음. 그런 경우(녹화 시작 후 전송 ON)에만 이 속도로 제한해서 복사. " +
+      "녹화 시작 전에 켜 둔 전송은 제한 없음 (녹화 속도만큼만 따라감). 기본 300, 0 = 제한 없음.\n\n" +
+      "참고: 녹화 중에는 전송을 끌 수 없음 (켜는 것만 가능)"),
     field("전송 방식", bind(r, "transfer_method", "select", {
       options: META.transfer_methods.map(t => ({ value: t.method, label: `${t.method}${t.available ? "" : " (미구현)"} — ${t.description}` })) })),
     field("정지 대기 (초)", bind(r, "graceful_stop_sec", "number"), "녹화 정지 시 파일 마무리 대기 시간"));

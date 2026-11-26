@@ -286,7 +286,8 @@ class Engine:
         return out
 
     def command(self, ch_id: int, action: str, value=None, source: str = "api",
-                delay: float = 0.0) -> dict:
+                delay: float = 0.0, transfer: Optional[bool] = None) -> dict:
+        """transfer: with rec_start, the transfer setting of the new recording (scheduler)."""
         ch = self.channel(ch_id)
         if ch is None:
             return {"id": ch_id, "ok": False, "error": "no such channel"}
@@ -305,8 +306,13 @@ class Engine:
             kw["owner"] = source if source.startswith("sched:") else "manual"
             if action in ("rec_start", "rec_toggle"):
                 kw["session_tag"] = "" if value in (None, "") else str(value)
+        if kw.get("record") is True and transfer is not None and not ch.want["record"]:
+            kw["transfer"] = bool(transfer) and ch.transfer_allowed()
         if kw.get("transfer") and not ch.transfer_allowed():
             return {"id": ch_id, "ok": False, "error": "transfer is disabled for this codec"}
+        if kw.get("transfer") is False and ch.want["record"] and ch.want["transfer"] and "record" not in kw:
+            return {"id": ch_id, "ok": False,
+                    "error": "녹화 중에는 전송을 끌 수 없습니다 (recording in progress: transfer stays on)"}
         ch.submit("set", source=source, delay=delay, **kw)
         log.info("ch%s %s (%s)", ch_id, action, source)
         self.poke()

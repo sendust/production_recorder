@@ -66,6 +66,7 @@ class Channel(threading.Thread):
         self.last_size_check = self.last_rollover = self.last_disk_check = 0.0
         self.disk_free_gb: Optional[float] = None
         self.transfer: Optional[transfer_mod.TransferStrategy] = None
+        self.xfer_limited = False   # transfer switched on mid-recording -> rate-limited catch-up
         self.pending_note = ""
         self.force_restart = ""     # e.g. stop+start queued together -> new file/session
         # real-time speed measured over a sliding window (ffmpeg's own speed= is a run average)
@@ -142,6 +143,12 @@ class Channel(threading.Thread):
 
     def _handle_set(self, kw: dict) -> None:
         before = dict(self.want)
+        new_session = kw.get("record") is True and not before["record"]
+        if kw.get("transfer") is False and before["transfer"] and before["record"] and not new_session \
+                and kw.get("record") is not False:
+            # a running recording keeps its transfer (the copy would be left half done)
+            self.log.warning("[%s] transfer OFF refused: recording in progress", self.name_)
+            kw = {**kw, "transfer": None}
         for k in ("record", "monitor", "test", "transfer"):
             if k in kw and kw[k] is not None:
                 self.want[k] = bool(kw[k])
@@ -160,6 +167,9 @@ class Channel(threading.Thread):
                 self.force_restart = "new recording session"
             self.restarts = 0
             self.next_start = max(self.next_start, time.monotonic())
+            self.xfer_limited = False
+            if self.transfer:
+                self.transfer.clear_finished()   # previous session's transfer results
             self.log.info("[%s] REC requested (%s)", self.name_, self.owner or "manual")
         if before["record"] and not self.want["record"]:
             self.log.info("[%s] STOP requested (%s)", self.name_, kw.get("source", "manual"))
@@ -169,7 +179,10 @@ class Channel(threading.Thread):
             self.log.info("[%s] input monitor %s", self.name_, "ON" if self.want["monitor"] else "OFF")
         if self.want["test"] != before["test"] and self.mode == "record":
             self.pending_note = "TEST change applies from the next recording"
-        if self.want["transfer"] and not before["transfer"] and self.current_file:
+        if self.want["transfer"] and not before["transfer"] and self.current_file and self.mode == "record" \
+                and not new_session:
+            # switched on during a recording: the part already recorded is copied at a capped rate
+            self.xfer_limited = True
             self._transfer_open(self.current_file)
         self.ctx.state.set(self.id, session_tag=self.session_tag, **self.want)
 
@@ -464,7 +477,9 @@ class Channel(threading.Thread):
             self.transfer = transfer_mod.create(rec.get("transfer_method", "copy"), self.name_,
                                                 logging.getLogger(f"svcr.ch{self.id}.xfer"),
                                                 float(rec.get("min_free_gb", 20)))
-        self.transfer.segment_opened(path, cfg["target_path"])
+        limit = float(self.ctx.config.section("recording").get("transfer_limit_mbps", 300) or 0) \
+            if self.xfer_limited else 0.0
+        self.transfer.segment_opened(path, cfg["target_path"], limit)
 
     # ================================================================ status
     SPEED_WINDOW = 5.0    # seconds of progress used for the real-time speed
@@ -560,6 +575,7 @@ class Channel(threading.Thread):
             "transfer": self.want["transfer"], "tag": self.want["tag"], "owner": self.owner,
             "session_tag": self.session_tag,
             "transfer_allowed": transfer_ok, "pending": self.pending_note,
+            "transfer_limited": self.xfer_limited,
             "rec_started": self.rec_started, "current_file": self.current_file,
             "files": list(self.files)[:5], "restarts": self.restarts,
             "rt_speed": None if self.rt_speed is None else round(self.rt_speed, 3),

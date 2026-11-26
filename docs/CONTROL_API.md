@@ -31,6 +31,8 @@
 | `set_target_path` | `value` = 새 target 절대 경로 (다음 세그먼트부터 적용) |
 | `set_tag` | `value` = 기본 파일명 태그 |
 
+`transfer_off`(와 전송을 끄는 `transfer_toggle`)은 그 채널이 녹화 중이면 409 로 거부됩니다. 녹화 중 `transfer_on` 은 허용되고, 이미 녹화된 부분은 `recording.transfer_limit_mbps` 로 속도를 제한해 복사합니다.
+
 여러 채널에 `rec_start`, `monitor_on` 을 한꺼번에 보내면 DeckLink 초기화 부하를 나누려고 `control.batch_stagger_ms` (기본 300 ms) 간격으로 순서대로 시작합니다.
 
 ## 3. HTTP
@@ -77,6 +79,15 @@ GET /api/v1/tally?format=json -> {"1":"REC","2":"MON","3":"STOP"}
 | GET/POST/PUT/DELETE | `/api/v1/schedules[/{id}]` | | 예약 녹화 |
 | GET | `/api/v1/sysinfo`, `/api/v1/sysinfo/history` | | 시스템 상태 |
 | GET | `/api/v1/mediamtx/yaml` | | MediaMTX API 를 못 쓸 때 쓰는 고정 경로 설정 |
+
+### 3.4 파일 재생 / 즐겨찾기
+
+| 메서드 | 경로 | 설명 |
+|---|---|---|
+| GET/HEAD | `/api/v1/files/raw/<절대경로>` | 클립 스트리밍 (HTTP Range, 206). rec_path·즐겨찾기 안의 파일만 |
+| GET | `/api/v1/files/favorites` | 즐겨찾기 목록 `[{name, path, exists}]` |
+| PUT | `/api/v1/files/favorites` | 목록 통째로 교체 `[{"name": "NAS", "path": "/mnt/nas"}]` |
+| GET | `/api/v1/devices/decklink/formats?device=<이름>` | DeckLink 모델이 지원하는 입력 포맷 |
 
 ## 4. OSC (UDP, 기본 포트 9000)
 

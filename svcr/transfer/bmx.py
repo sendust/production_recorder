@@ -21,7 +21,7 @@ class BmxTranswrapTransfer(TransferStrategy):
     description = "bmxtranswrap growing-file rewrap (not implemented yet)"
     binary = shutil.which("bmxtranswrap")
 
-    def segment_opened(self, src: str, dst_dir: str) -> None:
+    def segment_opened(self, src: str, dst_dir: str, limit_mbps: float = 0.0) -> None:
         raise NotImplementedError
 
     def segment_closed(self, src: str) -> None:

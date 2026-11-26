@@ -1,222 +1,477 @@
 "use strict";
-// File explorer for the recording folders (rec_path). The server confines every operation
-// to those folders and refuses to touch files that are being recorded or transferred.
-
-const FX = {
-  root: null, path: null, data: null, sel: new Set(),
-  sort: lsGet("fx.sort", "mtime_desc"), timer: null,
-};
+// File explorer: two stacked panes in a resizable box.
+//   top    : recording folders (rec_path of the channels)
+//   bottom : favourite folders (name + path, stored in the server config)
+// The server confines every operation to those folders and refuses to touch files that are
+// being recorded or transferred. Clips can be dragged to mpv / VLC (HTTP Range streaming).
+// Keyboard (list focused): ↑↓ move, Shift+↑↓ extend, Space select, Enter open folder,
+// Backspace parent, Delete delete, F2 rename, Ctrl+A all, Esc clear.
 
 const FX_SORTS = [
   ["mtime_desc", "최근 수정 순"], ["mtime_asc", "오래된 순"], ["name_asc", "이름 ↑"], ["name_desc", "이름 ↓"],
   ["size_desc", "크기 큰 순"], ["size_asc", "크기 작은 순"],
 ];
+const FX = { panes: [], dragging: false, timer: null };
 
 function fxTime(t) {
   const d = new Date(t * 1000), p = n => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
-
 function fxJoin(dir, name) { return (dir === "/" ? "" : dir) + "/" + name; }
+function fxRawUrl(path) {
+  return `${location.origin}/api/v1/files/raw${path.split("/").map(encodeURIComponent).join("/")}`;
+}
 
-function buildFileExplorer() {
-  FX.rootSel = el("select");
-  FX.crumb = el("span", { class: "fx-crumb mono" });
-  FX.info = el("span", { class: "muted" });
-  FX.sortSel = el("select", {}, ...FX_SORTS.map(([v, l]) => el("option", { value: v }, l)));
-  FX.sortSel.value = FX.sort;
-  FX.sortSel.onchange = () => { FX.sort = FX.sortSel.value; lsSet("fx.sort", FX.sort); fxRender(); };
-  FX.rootSel.onchange = () => fxOpen(FX.rootSel.value);
-  FX.allChk = el("input", { type: "checkbox", title: "전체 선택" });
-  FX.allChk.onchange = () => {
-    FX.sel.clear();
-    if (FX.allChk.checked) for (const e of fxEntries()) if (!e.recording && !e.busy) FX.sel.add(e.name);
-    fxRender();
-  };
-  FX.tbody = el("tbody");
-  FX.btn = {
-    up: el("button", { class: "small", onclick: () => FX.data && FX.data.parent && fxOpen(FX.data.parent) }, "⬆ 상위"),
-    mkdir: el("button", { class: "small", onclick: fxMkdir }, "새 폴더"),
-    rename: el("button", { class: "small", onclick: fxRename }, "이름 바꾸기"),
-    move: el("button", { class: "small", onclick: fxMove }, "이동…"),
-    del: el("button", { class: "small danger", onclick: fxDelete }, "삭제"),
-    refresh: el("button", { class: "small", onclick: () => fxLoad() }, "새로고침"),
-  };
-  document.getElementById("filesBody").replaceChildren(
-    el("div", { class: "row" }, el("span", { class: "lbl muted" }, "녹화 폴더"), FX.rootSel, FX.crumb,
-      el("span", { class: "grow" }), FX.info),
-    el("div", { class: "row", style: "margin-top:8px" }, FX.btn.up, FX.btn.mkdir, FX.btn.rename, FX.btn.move,
-      FX.btn.del, FX.btn.refresh, el("span", { class: "grow" }), el("span", { class: "muted" }, "정렬"), FX.sortSel),
-    el("div", { class: "fx-wrap" }, el("table", { class: "fx" },
-      el("thead", {}, el("tr", {}, el("th", { style: "width:24px" }, FX.allChk),
+async function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+  const ta = el("textarea", { style: "position:fixed;left:-9999px;top:0" });
+  ta.value = text; document.body.append(ta); ta.select();
+  const ok = document.execCommand("copy"); ta.remove();
+  if (!ok) throw new Error("브라우저가 복사를 허용하지 않습니다");
+}
+
+class FxPane {
+  constructor(kind) {
+    this.kind = kind;                       // "rec" | "fav"
+    this.key = `fx.${kind}`;
+    this.path = null; this.data = null; this.sel = new Set(); this.cursor = null;
+    this.sort = lsGet(`${this.key}.sort`, lsGet("fx.sort", "mtime_desc"));
+    this.favs = [];
+    this.build();
+  }
+
+  build() {
+    const b = (label, fn, cls, title) => el("button", { class: "small " + (cls || ""), title, onclick: fn }, label);
+    this.rootSel = el("select", { class: "fx-root" });
+    this.rootSel.onchange = () => this.kind === "rec" ? this.open(this.rootSel.value) : this.pickFav(this.rootSel.value);
+    this.crumb = el("span", { class: "fx-crumb mono" });
+    this.info = el("span", { class: "fx-info" });
+    this.sortSel = el("select", {}, ...FX_SORTS.map(([v, l]) => el("option", { value: v }, l)));
+    this.sortSel.value = this.sort;
+    this.sortSel.onchange = () => this.setSort(this.sortSel.value);
+    this.allChk = el("input", { type: "checkbox", title: "전체 선택" });
+    this.allChk.onchange = () => {
+      this.sel.clear();
+      if (this.allChk.checked) for (const e of this.entries()) if (!this.locked(e)) this.sel.add(e.name);
+      this.render();
+    };
+    this.btn = {
+      up: b("⬆ 상위", () => this.up(), "", "상위 폴더 (Backspace)"),
+      mkdir: b("새 폴더", () => this.mkdir()),
+      rename: b("이름 바꾸기", () => this.rename(), "", "F2"),
+      move: b("이동…", () => this.move()),
+      del: b("삭제", () => this.del(), "danger", "Delete"),
+      url: b("재생 URL 복사", () => this.copyUrl(), "", "mpv / VLC 에서 열 수 있는 HTTP 주소 (구간 탐색 가능)"),
+      refresh: b("새로고침", () => this.load()),
+    };
+    const favBtns = this.kind === "fav" ? [
+      b("☆ 추가", () => this.editFav(null), "", "즐겨찾기 추가"),
+      this.favEdit = b("편집", () => this.editFav(this.currentFav()), "", "표시 이름 / 경로 변경"),
+      this.favDel = b("제거", () => this.removeFav(), "", "즐겨찾기에서 제거 (폴더는 그대로)"),
+    ] : [];
+    this.tbody = el("tbody");
+    this.wrap = el("div", { class: "fx-wrap", tabindex: 0 },
+      el("table", { class: "fx" }, el("thead", {}, el("tr", {}, el("th", { style: "width:24px" }, this.allChk),
         ...[["name", "이름"], ["size", "크기"], ["mtime", "수정 시각"]].map(([k, l]) => el("th", {
           onclick: () => {
-            const cur = FX.sort.split("_");
-            FX.sort = `${k}_${cur[0] === k && cur[1] === "asc" ? "desc" : "asc"}`;
-            FX.sortSel.value = FX.sort; lsSet("fx.sort", FX.sort); fxRender();
-          } }, l)), el("th", {}, "상태"))), FX.tbody)));
-}
-
-async function fxInit() {
-  try {
-    const roots = await api("GET", "/api/v1/files/roots");
-    FX.rootSel.replaceChildren(...roots.map(r => el("option", { value: r.path },
-      `${r.path}  (${r.channels.join(", ")})${r.exists ? "" : " — 없음"}`)));
-    const saved = lsGet("fx.path", null);
-    const root = roots.find(r => saved && (saved === r.path || saved.startsWith(r.path + "/"))) || roots[0];
-    if (!root) { FX.tbody.replaceChildren(el("tr", {}, el("td", { colspan: 5, class: "muted" }, "설정된 녹화 폴더가 없습니다"))); return; }
-    FX.rootSel.value = root.path;
-    await fxOpen(saved && saved.startsWith(root.path) ? saved : root.path);
-  } catch (e) { toast(`파일 탐색기: ${e.message}`, true); }
-}
-
-async function fxOpen(path) {
-  FX.path = path; FX.sel.clear(); lsSet("fx.path", path);
-  await fxLoad();
-}
-
-async function fxLoad() {
-  if (!FX.path) return;
-  try {
-    FX.data = await api("GET", `/api/v1/files/list?path=${encodeURIComponent(FX.path)}`);
-    FX.path = FX.data.path;
-    const names = new Set(FX.data.entries.map(e => e.name));
-    for (const n of [...FX.sel]) if (!names.has(n)) FX.sel.delete(n);
-  } catch (e) {
-    FX.data = null;
-    FX.tbody.replaceChildren(el("tr", {}, el("td", { colspan: 5, class: "err" }, e.message)));
-    if (FX.root !== FX.rootSel.value) { FX.root = FX.rootSel.value; }
-    return;
+            const cur = this.sort.split("_");
+            this.setSort(`${k}_${cur[0] === k && cur[1] === "asc" ? "desc" : "asc"}`);
+          } }, l)), el("th", {}, "상태"))), this.tbody));
+    this.wrap.addEventListener("keydown", e => this.onKey(e));
+    this.node = el("div", { class: "fx-pane" },
+      el("div", { class: "row fx-head" },
+        el("span", { class: "fx-title" }, this.kind === "rec" ? "녹화 경로" : "즐겨찾기"),
+        this.rootSel, ...favBtns, this.crumb, el("span", { class: "grow" }), this.info),
+      el("div", { class: "row fx-tools" }, this.btn.up, this.btn.mkdir, this.btn.rename, this.btn.move,
+        this.btn.del, this.btn.refresh, this.btn.url, el("span", { class: "grow" }),
+        el("span", { class: "muted" }, "정렬"), this.sortSel),
+      this.wrap);
   }
-  fxRender();
-}
 
-function fxEntries() {
-  if (!FX.data) return [];
-  const [k, dir] = FX.sort.split("_"), m = dir === "asc" ? 1 : -1;
-  const val = e => k === "name" ? e.name.toLowerCase() : e[k];
-  return [...FX.data.entries].sort((a, b) => {
-    if (a.type !== b.type) return a.type === "dir" ? -1 : 1;     // folders first
-    return (val(a) > val(b) ? 1 : val(a) < val(b) ? -1 : 0) * m;
-  });
-}
+  setSort(v) { this.sort = v; this.sortSel.value = v; lsSet(`${this.key}.sort`, v); this.render(); }
+  locked(e) { return e.recording || e.busy; }
 
-function fxRender() {
-  const d = FX.data;
-  if (!d) return;
-  // breadcrumb inside the root
-  const rel = d.path.slice(d.root.length).split("/").filter(Boolean);
-  const parts = [el("a", { href: "#", onclick: ev => { ev.preventDefault(); fxOpen(d.root); } }, d.root)];
-  let acc = d.root;
-  for (const p of rel) {
-    acc = fxJoin(acc, p);
-    const target = acc;
-    parts.push(" / ", el("a", { href: "#", onclick: ev => { ev.preventDefault(); fxOpen(target); } }, p));
-  }
-  FX.crumb.replaceChildren(...parts);
-  const files = d.entries.filter(e => e.type === "file");
-  const recN = files.filter(e => e.recording).length;
-  FX.info.textContent = `폴더 ${d.entries.length - files.length} · 파일 ${files.length} (${fmt.bytes(files.reduce((a, e) => a + e.size, 0))})`
-    + (recN ? ` · 녹화중 ${recN}` : "") + (d.disk ? ` · 여유 ${fmt.bytes(d.disk.free)}` : "");
-
-  const rows = fxEntries().map(e => {
-    const locked = e.recording || e.busy;
-    const chk = el("input", { type: "checkbox", disabled: locked || null, checked: FX.sel.has(e.name) || null });
-    chk.onchange = () => { chk.checked ? FX.sel.add(e.name) : FX.sel.delete(e.name); fxButtons(); };
-    const name = e.type === "dir"
-      ? el("a", { href: "#", onclick: ev => { ev.preventDefault(); fxOpen(fxJoin(d.path, e.name)); } }, "📁 " + e.name)
-      : el("span", {}, (e.recording ? "🔴 " : "🎞 ") + e.name);
-    return el("tr", { class: (e.recording ? "rec " : "") + (FX.sel.has(e.name) ? "sel" : ""), title: e.name },
-      el("td", {}, chk), el("td", { class: "nm" }, name),
-      el("td", { class: "mono num" }, e.type === "dir" ? "" : fmt.bytes(e.size)),
-      el("td", { class: "mono" }, fxTime(e.mtime)),
-      el("td", {}, e.recording ? el("span", { class: "fx-rec" }, "● 녹화중")
-        : e.busy ? el("span", { class: "fx-busy" }, "전송중") : ""));
-  });
-  FX.tbody.replaceChildren(...rows);
-  if (!rows.length) FX.tbody.append(el("tr", {}, el("td", { colspan: 5, class: "muted" }, "(비어 있음)")));
-  fxButtons();
-}
-
-function fxButtons() {
-  const n = FX.sel.size;
-  FX.btn.up.disabled = !FX.data || !FX.data.parent;
-  FX.btn.rename.disabled = n !== 1;
-  FX.btn.move.disabled = n === 0;
-  FX.btn.del.disabled = n === 0;
-  const selectable = FX.data ? FX.data.entries.filter(e => !e.recording && !e.busy).length : 0;
-  FX.allChk.checked = n > 0 && n === selectable;
-}
-
-function fxReport(results, verb) {
-  const bad = results.filter(r => !r.ok);
-  if (bad.length) toast(`${verb} 실패 ${bad.length}건: ${bad.map(r => r.error).join(" / ")}`, true);
-  else toast(`${verb} 완료 (${results.length}건)`);
-}
-
-async function fxMkdir() {
-  const name = prompt("새 폴더 이름");
-  if (!name) return;
-  try { await api("POST", "/api/v1/files/mkdir", { path: FX.path, name }); await fxLoad(); toast(`폴더 생성: ${name}`); }
-  catch (e) { toast(e.message, true); }
-}
-
-async function fxRename() {
-  const [old] = [...FX.sel];
-  const name = prompt("새 이름", old);
-  if (!name || name === old) return;
-  try {
-    await api("POST", "/api/v1/files/rename", { path: fxJoin(FX.path, old), new_name: name });
-    FX.sel.clear(); await fxLoad(); toast(`이름 변경: ${old} → ${name}`);
-  } catch (e) { toast(e.message, true); }
-}
-
-async function fxDelete() {
-  const names = [...FX.sel];
-  if (!confirm(`${names.length}개 항목을 삭제할까요? 되돌릴 수 없습니다.\n\n${names.slice(0, 10).join("\n")}${names.length > 10 ? "\n…" : ""}`)) return;
-  try {
-    const r = await api("POST", "/api/v1/files/delete", { paths: names.map(n => fxJoin(FX.path, n)) });
-    FX.sel.clear(); await fxLoad(); fxReport(r.results, "삭제");
-  } catch (e) { toast(e.message, true); }
-}
-
-// folder picker limited to the current recording folder
-function fxMove() {
-  const names = [...FX.sel];
-  const root = FX.data.root;
-  const cur = el("div", { class: "mono" });
-  const list = el("div", { style: "display:grid;gap:2px;max-height:45vh;overflow:auto" });
-  let here = FX.path;
-  const load = async (p) => {
+  // ---------------------------------------------------------------- roots / favourites
+  async init() {
     try {
-      const r = await api("GET", `/api/v1/files/list?path=${encodeURIComponent(p)}`);
-      here = r.path; cur.textContent = r.path; list.replaceChildren();
-      if (r.parent) list.append(el("button", { class: "small", style: "text-align:left", onclick: () => load(r.parent) }, "⬆ .."));
-      for (const e of r.entries.filter(x => x.type === "dir").sort((a, b) => a.name.localeCompare(b.name))) {
-        const full = fxJoin(r.path, e.name);
-        const self = r.path === FX.path && names.includes(e.name);
-        list.append(el("button", { class: "small", style: "text-align:left", disabled: self || null,
-          onclick: () => load(full) }, "📁 " + e.name + (self ? " (이동 대상)" : "")));
+      if (this.kind === "rec") {
+        const roots = await api("GET", "/api/v1/files/roots");
+        this.rootSel.replaceChildren(...roots.map(r => el("option", { value: r.path },
+          `${r.path}  (${r.channels.join(", ")})${r.exists ? "" : " — 없음"}`)));
+        const saved = lsGet(`${this.key}.path`, lsGet("fx.path", null));
+        const root = roots.find(r => saved && (saved === r.path || saved.startsWith(r.path + "/"))) || roots[0];
+        if (!root) return this.empty("설정된 녹화 폴더가 없습니다");
+        this.rootSel.value = root.path;
+        await this.open(saved && (saved === root.path || saved.startsWith(root.path + "/")) ? saved : root.path);
+      } else {
+        await this.loadFavs(lsGet(`${this.key}.sel`, null));
       }
-    } catch (e) { toast(e.message, true); }
-  };
-  modal(`이동 — ${names.length}개 항목`, el("div", { style: "display:grid;gap:8px" },
-    el("div", { class: "muted" }, `옮길 폴더를 고르세요 (${root} 안에서만, 같은 디스크)`), cur, list), [
-    { label: "취소" },
-    { label: "여기로 이동", cls: "primary", action: async () => {
-      if (here === FX.path) { toast("같은 폴더입니다", true); return true; }
-      try {
-        const r = await api("POST", "/api/v1/files/move", { paths: names.map(n => fxJoin(FX.path, n)), dest: here });
-        FX.sel.clear(); await fxLoad(); fxReport(r.results, "이동");
-      } catch (e) { toast(e.message, true); return true; }
+    } catch (e) { toast(`파일 탐색기: ${e.message}`, true); }
+  }
+
+  async loadFavs(selectPath) {
+    this.favs = await api("GET", "/api/v1/files/favorites");
+    this.rootSel.replaceChildren(...this.favs.map(f => el("option", { value: f.path, title: f.path },
+      `★ ${f.name}${f.exists ? "" : " — 없음"}`)));
+    this.favEdit.disabled = this.favDel.disabled = !this.favs.length;
+    if (!this.favs.length) { this.data = null; this.crumb.replaceChildren(); this.info.textContent = "";
+      return this.empty("즐겨찾기가 없습니다. '☆ 추가' 로 자주 쓰는 폴더를 등록하세요."); }
+    const f = this.favs.find(x => selectPath && (selectPath === x.path || selectPath.startsWith(x.path + "/")))
+      || this.favs[0];
+    this.rootSel.value = f.path;
+    lsSet(`${this.key}.sel`, f.path);
+    const saved = lsGet(`${this.key}.path`, null);
+    await this.open(saved && (saved === f.path || saved.startsWith(f.path + "/")) ? saved : f.path);
+  }
+
+  currentFav() { return this.favs.find(f => f.path === this.rootSel.value) || null; }
+  pickFav(path) { lsSet(`${this.key}.sel`, path); this.open(path); }
+
+  async saveFavs(list, selectPath) {
+    await api("PUT", "/api/v1/files/favorites", list.map(f => ({ name: f.name, path: f.path })));
+    lsSet(`${this.key}.path`, null);
+    await this.loadFavs(selectPath);
+  }
+
+  editFav(fav) {
+    const name = el("input", { type: "text", value: fav ? fav.name : "", placeholder: "표시 이름 (예: NAS 송출)" });
+    const path = el("input", { type: "text", value: fav ? fav.path : (this.path || "/"), style: "flex:1" });
+    const body = el("div", { class: "kvform" },
+      el("label", {}, "표시 이름"), name,
+      el("label", {}, "폴더 경로"), el("div", { class: "pathin" }, path, el("button", { class: "small", onclick: () =>
+        pickDir(path.value || "/", p => { path.value = p; if (!name.value.trim()) name.value = p.split("/").pop() || p; }) }, "찾기")));
+    modal(fav ? "즐겨찾기 편집" : "즐겨찾기 추가", body, [{ label: "취소" }, { label: "저장", cls: "primary", action: async () => {
+      const item = { name: name.value.trim() || path.value.split("/").pop() || path.value, path: path.value.trim() };
+      if (!item.path.startsWith("/")) { toast("절대 경로를 입력하세요", true); return true; }
+      const list = this.favs.filter(f => f !== fav);
+      if (list.some(f => f.path === item.path)) { toast("이미 등록된 경로입니다", true); return true; }
+      if (fav) list.splice(this.favs.indexOf(fav), 0, item); else list.push(item);
+      try { await this.saveFavs(list, item.path); toast(`즐겨찾기 ${fav ? "변경" : "추가"}: ${item.name}`); }
+      catch (e) { toast(e.message, true); return true; }
     } }]);
-  load(root === FX.path ? root : FX.path);
+    setTimeout(() => name.focus(), 0);
+  }
+
+  async removeFav() {
+    const fav = this.currentFav();
+    if (!fav || !confirm(`즐겨찾기 '${fav.name}' 을(를) 목록에서 뺄까요? (폴더와 파일은 그대로)`)) return;
+    try { await this.saveFavs(this.favs.filter(f => f !== fav), null); toast(`즐겨찾기 제거: ${fav.name}`); }
+    catch (e) { toast(e.message, true); }
+  }
+
+  // ---------------------------------------------------------------- listing
+  empty(msg) {
+    this.tbody.replaceChildren(el("tr", {}, el("td", { colspan: 5, class: "muted" }, msg)));
+    this.buttons();
+  }
+
+  async open(path) {
+    if (path !== this.path) { this.sel.clear(); this.cursor = null; }
+    this.path = path; lsSet(`${this.key}.path`, path);
+    await this.load();
+  }
+
+  up() { if (this.data && this.data.parent) this.open(this.data.parent); }
+
+  async load() {
+    if (!this.path) return;
+    try {
+      this.data = await api("GET", `/api/v1/files/list?path=${encodeURIComponent(this.path)}`);
+      this.path = this.data.path;
+      const names = new Set(this.data.entries.map(e => e.name));
+      for (const n of [...this.sel]) if (!names.has(n)) this.sel.delete(n);
+      if (this.cursor && !names.has(this.cursor)) this.cursor = null;
+    } catch (e) {
+      this.data = null;
+      this.tbody.replaceChildren(el("tr", {}, el("td", { colspan: 5, class: "err" }, e.message)));
+      return this.buttons();
+    }
+    this.render();
+  }
+
+  entries() {
+    if (!this.data) return [];
+    const [k, dir] = this.sort.split("_"), m = dir === "asc" ? 1 : -1;
+    const val = e => k === "name" ? e.name.toLowerCase() : e[k];
+    return [...this.data.entries].sort((a, b) => {
+      if (a.type !== b.type) return a.type === "dir" ? -1 : 1;     // folders first
+      return (val(a) > val(b) ? 1 : val(a) < val(b) ? -1 : 0) * m;
+    });
+  }
+
+  render() {
+    const d = this.data;
+    if (!d) return;
+    const rel = d.path.slice(d.root.length).split("/").filter(Boolean);
+    const link = (label, target) => el("a", { href: "#", onclick: ev => { ev.preventDefault(); this.open(target); } }, label);
+    const parts = [link(d.root, d.root)];
+    let acc = d.root;
+    for (const p of rel) { acc = fxJoin(acc, p); parts.push(" / ", link(p, acc)); }
+    this.crumb.replaceChildren(...parts);
+    const files = d.entries.filter(e => e.type === "file");
+    const recN = files.filter(e => e.recording).length;
+    this.info.textContent = `폴더 ${d.entries.length - files.length} · 파일 ${files.length} (${fmt.bytes(files.reduce((a, e) => a + e.size, 0))})`
+      + (recN ? ` · 녹화중 ${recN}` : "") + (d.disk ? ` · 여유 ${fmt.bytes(d.disk.free)}` : "");
+
+    this.rows = this.entries();
+    const trs = this.rows.map(e => {
+      const locked = this.locked(e);
+      const full = fxJoin(d.path, e.name);
+      const chk = el("input", { type: "checkbox", disabled: locked || null, checked: this.sel.has(e.name) || null });
+      chk.onchange = () => { chk.checked ? this.sel.add(e.name) : this.sel.delete(e.name); this.cursor = e.name; this.mark(); };
+      const name = e.type === "dir"
+        ? el("a", { href: "#", onclick: ev => { ev.preventDefault(); this.open(full); } }, "📁 " + e.name)
+        : el("span", {}, (e.recording ? "🔴 " : "🎞 ") + e.name);
+      const tr = el("tr", {
+        class: [e.recording ? "rec" : "", this.sel.has(e.name) ? "sel" : "", this.cursor === e.name ? "cur" : ""].join(" "),
+        title: e.type === "file" ? `${e.name}\n끌어서 mpv / VLC 에 놓으면 재생 (HTTP 스트리밍)` : e.name,
+        draggable: e.type === "file" ? "true" : null,
+      }, el("td", {}, chk), el("td", { class: "nm" }, name),
+        el("td", { class: "mono num" }, e.type === "dir" ? "" : fmt.bytes(e.size)),
+        el("td", { class: "mono" }, fxTime(e.mtime)),
+        el("td", {}, e.recording ? el("span", { class: "fx-rec" }, "● 녹화중")
+          : e.busy ? el("span", { class: "fx-busy" }, "전송중") : ""));
+      tr.addEventListener("mousedown", ev => {
+        if (ev.target.closest("input,a")) return;
+        this.cursor = e.name;
+        if (ev.ctrlKey || ev.metaKey) { if (!locked) this.sel.has(e.name) ? this.sel.delete(e.name) : this.sel.add(e.name); }
+        this.mark();   // update in place: rebuilding the row would cancel a drag / double-click
+      });
+      tr._chk = chk; tr._entry = e;
+      tr.addEventListener("dblclick", () => { if (e.type === "dir") this.open(full); });
+      if (e.type === "file") {
+        tr.addEventListener("dragstart", ev => {
+          const url = fxRawUrl(full);
+          ev.dataTransfer.effectAllowed = "copyLink";
+          ev.dataTransfer.setData("text/uri-list", url);
+          ev.dataTransfer.setData("text/plain", url);
+          FX.dragging = true;
+        });
+        tr.addEventListener("dragend", () => { FX.dragging = false; });
+      }
+      return tr;
+    });
+    this.trs = trs;
+    this.tbody.replaceChildren(...trs);
+    if (!trs.length) this.tbody.append(el("tr", {}, el("td", { colspan: 5, class: "muted" }, "(비어 있음)")));
+    this.buttons();
+  }
+
+  mark() {
+    for (const tr of this.trs || []) {
+      const n = tr._entry.name;
+      tr.classList.toggle("sel", this.sel.has(n));
+      tr.classList.toggle("cur", this.cursor === n);
+      tr._chk.checked = this.sel.has(n);
+    }
+    this.buttons();
+  }
+
+  buttons() {
+    const n = this.sel.size, has = !!this.data;
+    this.btn.up.disabled = !has || !this.data.parent;
+    this.btn.mkdir.disabled = !has;
+    this.btn.rename.disabled = n !== 1;
+    this.btn.move.disabled = n === 0;
+    this.btn.del.disabled = n === 0;
+    this.btn.refresh.disabled = !has;
+    this.btn.url.disabled = !this.urlTarget();
+    const selectable = has ? this.data.entries.filter(e => !this.locked(e)).length : 0;
+    this.allChk.checked = n > 0 && n === selectable;
+  }
+
+  // ---------------------------------------------------------------- keyboard
+  scrollToCursor() {
+    const tr = this.tbody.querySelector("tr.cur");
+    if (tr) tr.scrollIntoView({ block: "nearest" });
+  }
+
+  onKey(e) {
+    if (e.target !== this.wrap || !this.data) return;
+    const rows = this.rows || [];
+    let i = rows.findIndex(r => r.name === this.cursor);
+    const cur = rows[i];
+    const moveTo = j => {
+      if (!rows.length) return;
+      j = Math.max(0, Math.min(rows.length - 1, j));
+      const target = rows[j];
+      if (e.shiftKey && !this.locked(target)) {
+        if (cur && !this.locked(cur)) this.sel.add(cur.name);
+        this.sel.add(target.name);
+      }
+      this.cursor = target.name; this.mark(); this.scrollToCursor();
+    };
+    const page = Math.max(1, Math.floor(this.wrap.clientHeight / 26) - 1);
+    let handled = true;
+    switch (e.key) {
+      case "ArrowDown": moveTo(i < 0 ? 0 : i + 1); break;
+      case "ArrowUp": moveTo(i < 0 ? 0 : i - 1); break;
+      case "PageDown": moveTo(i + page); break;
+      case "PageUp": moveTo(i - page); break;
+      case "Home": moveTo(0); break;
+      case "End": moveTo(rows.length - 1); break;
+      case " ":
+        if (cur && !this.locked(cur)) { this.sel.has(cur.name) ? this.sel.delete(cur.name) : this.sel.add(cur.name); this.mark(); }
+        if (cur) moveTo(i + 1);
+        break;
+      case "Enter": if (cur && cur.type === "dir") this.open(fxJoin(this.data.path, cur.name)); break;
+      case "Backspace": {
+        const from = this.data.path.split("/").pop();
+        if (this.data.parent) this.open(this.data.parent).then(() => { this.cursor = from; this.render(); this.scrollToCursor(); });
+        break;
+      }
+      case "Delete": if (this.sel.size) this.del(); break;
+      case "F2": if (this.sel.size === 1) this.rename(); break;
+      case "Escape": this.sel.clear(); this.mark(); break;
+      default:
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") { this.allChk.checked = true; this.allChk.onchange(); }
+        else handled = false;
+    }
+    if (handled) e.preventDefault();
+  }
+
+  // ---------------------------------------------------------------- operations
+  report(results, verb) {
+    const bad = results.filter(r => !r.ok);
+    if (bad.length) toast(`${verb} 실패 ${bad.length}건: ${bad.map(r => r.error).join(" / ")}`, true);
+    else toast(`${verb} 완료 (${results.length}건)`);
+  }
+
+  async refreshAll() { for (const p of FX.panes) if (p.data) await p.load(); }
+
+  async mkdir() {
+    const name = prompt("새 폴더 이름");
+    if (!name) return;
+    try { await api("POST", "/api/v1/files/mkdir", { path: this.path, name }); await this.refreshAll(); toast(`폴더 생성: ${name}`); }
+    catch (e) { toast(e.message, true); }
+    this.wrap.focus();
+  }
+
+  async rename() {
+    const [old] = [...this.sel];
+    const name = prompt("새 이름", old);
+    if (!name || name === old) return this.wrap.focus();
+    try {
+      await api("POST", "/api/v1/files/rename", { path: fxJoin(this.path, old), new_name: name });
+      this.sel.clear(); this.cursor = name; await this.refreshAll(); toast(`이름 변경: ${old} → ${name}`);
+    } catch (e) { toast(e.message, true); }
+    this.wrap.focus();
+  }
+
+  async del() {
+    const names = [...this.sel];
+    if (!confirm(`${names.length}개 항목을 삭제할까요? 되돌릴 수 없습니다.\n\n${names.slice(0, 10).join("\n")}${names.length > 10 ? "\n…" : ""}`)) return this.wrap.focus();
+    try {
+      const r = await api("POST", "/api/v1/files/delete", { paths: names.map(n => fxJoin(this.path, n)) });
+      this.sel.clear(); await this.refreshAll(); this.report(r.results, "삭제");
+    } catch (e) { toast(e.message, true); }
+    this.wrap.focus();
+  }
+
+  urlTarget() {
+    if (!this.data) return null;
+    const files = this.data.entries.filter(e => e.type === "file");
+    const pick = this.sel.size === 1 ? [...this.sel][0] : this.cursor;
+    const f = files.find(e => e.name === pick);
+    return f ? fxJoin(this.data.path, f.name) : null;
+  }
+
+  async copyUrl() {
+    const p = this.urlTarget();
+    if (!p) return;
+    try { await copyText(fxRawUrl(p)); toast(`재생 URL 복사됨 — mpv / VLC '네트워크 스트림 열기' 에 붙여넣기`); }
+    catch (e) { toast(`복사 실패: ${e.message}`, true); }
+  }
+
+  // folder picker limited to this pane's root folder (same disk only on the server side)
+  move() {
+    const names = [...this.sel];
+    const root = this.data.root;
+    const cur = el("div", { class: "mono" });
+    const list = el("div", { style: "display:grid;gap:2px;max-height:45vh;overflow:auto" });
+    let here = this.path;
+    const load = async (p) => {
+      try {
+        const r = await api("GET", `/api/v1/files/list?path=${encodeURIComponent(p)}`);
+        here = r.path; cur.textContent = r.path; list.replaceChildren();
+        if (r.parent) list.append(el("button", { class: "small", style: "text-align:left", onclick: () => load(r.parent) }, "⬆ .."));
+        for (const e of r.entries.filter(x => x.type === "dir").sort((a, b) => a.name.localeCompare(b.name))) {
+          const full = fxJoin(r.path, e.name);
+          const self = r.path === this.path && names.includes(e.name);
+          list.append(el("button", { class: "small", style: "text-align:left", disabled: self || null,
+            onclick: () => load(full) }, "📁 " + e.name + (self ? " (이동 대상)" : "")));
+        }
+      } catch (e) { toast(e.message, true); }
+    };
+    modal(`이동 — ${names.length}개 항목`, el("div", { style: "display:grid;gap:8px" },
+      el("div", { class: "muted" }, `옮길 폴더를 고르세요 (${root} 안에서만, 같은 디스크)`), cur, list), [
+      { label: "취소" },
+      { label: "여기로 이동", cls: "primary", action: async () => {
+        if (here === this.path) { toast("같은 폴더입니다", true); return true; }
+        try {
+          const r = await api("POST", "/api/v1/files/move", { paths: names.map(n => fxJoin(this.path, n)), dest: here });
+          this.sel.clear(); await this.refreshAll(); this.report(r.results, "이동");
+        } catch (e) { toast(e.message, true); return true; }
+      } }]);
+    load(this.path);
+  }
 }
+
+// ---------------------------------------------------------------- layout (split + height)
+function fxDrag(handle, onMove) {
+  handle.addEventListener("pointerdown", e => {
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+    handle.classList.add("on");
+    const move = ev => onMove(ev);
+    const up = () => {
+      handle.classList.remove("on");
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", up);
+      handle.removeEventListener("pointercancel", up);
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up);
+    handle.addEventListener("pointercancel", up);
+  });
+}
+
+function buildFileExplorer() {
+  const top = new FxPane("rec"), bottom = new FxPane("fav");
+  FX.panes = [top, bottom];
+  const box = el("div", { class: "fx-box" });
+  const splitter = el("div", { class: "fx-split", title: "끌어서 위/아래 창 높이 조절" });
+  const resizer = el("div", { class: "fx-resize", title: "끌어서 파일 탐색기 전체 높이 조절" });
+  let split = lsGet("fx.split", 0.5), height = lsGet("fx.height", 620);
+  const apply = () => {
+    box.style.height = `${height}px`;
+    top.node.style.flex = `${split} 1 0`;
+    bottom.node.style.flex = `${1 - split} 1 0`;
+  };
+  fxDrag(splitter, ev => {
+    const r = box.getBoundingClientRect();
+    split = Math.max(0.12, Math.min(0.88, (ev.clientY - r.top) / r.height));
+    lsSet("fx.split", split); apply();
+  });
+  fxDrag(resizer, ev => {
+    height = Math.max(260, Math.min(3000, Math.round(ev.clientY - box.getBoundingClientRect().top)));
+    lsSet("fx.height", height); apply();
+  });
+  box.append(top.node, splitter, bottom.node);
+  apply();
+  document.getElementById("filesBody").replaceChildren(box, resizer,
+    el("div", { class: "fx-help muted" },
+      "목록 클릭 후 키보드: ↑↓ 이동 · Shift+↑↓ 범위 선택 · Space 선택 · Enter 폴더 열기 · Backspace 상위 · Delete 삭제 · F2 이름 바꾸기 · Ctrl+A 전체 — " +
+      "클립을 mpv / VLC 창으로 끌어다 놓으면 바로 재생 (HTTP 구간 탐색 지원)"));
+}
+
+function fxInit() { for (const p of FX.panes) p.init(); }
 
 // refresh every 2 s while the panel is open and the tab is visible (recording marks, sizes)
 function fxAutoRefresh(panel) {
   clearInterval(FX.timer);
   FX.timer = setInterval(() => {
-    if (!document.hidden && !panel.classList.contains("collapsed") && !document.querySelector(".modal-bg")) fxLoad();
+    if (document.hidden || panel.classList.contains("collapsed") || document.querySelector(".modal-bg") || FX.dragging) return;
+    for (const p of FX.panes) if (p.data) p.load();
   }, 2000);
 }

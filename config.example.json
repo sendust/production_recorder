@@ -22,7 +22,8 @@
     "filename_template": "{prefix}{tag}{name}_{date}_{time}",
     "min_free_gb": 20,
     "transfer_method": "copy",
-    "graceful_stop_sec": 20
+    "graceful_stop_sec": 20,
+    "transfer_limit_mbps": 300
   },
   "watchdog": {
     "progress_timeout_sec": 8,
@@ -39,6 +40,9 @@
     "interval_sec": 1.0,
     "history_sec": 600,
     "disk_interval_sec": 5
+  },
+  "files": {
+    "favorites": []
   },
   "gang": {
     "hosts": [

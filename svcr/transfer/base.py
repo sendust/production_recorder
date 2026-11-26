@@ -30,9 +30,11 @@ def create(method: str, channel_name: str, logger: logging.Logger,
 class TransferStrategy(ABC):
     """Lifecycle contract driven by the channel thread:
 
-    segment_opened(src, dst_dir)  ffmpeg started writing src (growing file)
+    segment_opened(src, dst_dir, limit_mbps)  ffmpeg started writing src (growing file);
+                                  limit_mbps > 0 caps the copy rate (catch-up transfers)
     segment_closed(src)           ffmpeg finished src (segment rollover or stop)
     status()                      JSON-able progress for the UI
+    clear_finished()              forget finished/failed jobs (new recording session)
     shutdown()                    server exit
     Implementations must never block the caller: do the I/O on their own thread(s).
     """
@@ -46,7 +48,7 @@ class TransferStrategy(ABC):
         self.min_free_gb = min_free_gb
 
     @abstractmethod
-    def segment_opened(self, src: str, dst_dir: str) -> None: ...
+    def segment_opened(self, src: str, dst_dir: str, limit_mbps: float = 0.0) -> None: ...
 
     @abstractmethod
     def segment_closed(self, src: str) -> None: ...
@@ -56,3 +58,6 @@ class TransferStrategy(ABC):
 
     @abstractmethod
     def shutdown(self) -> None: ...
+
+    def clear_finished(self) -> None:
+        pass

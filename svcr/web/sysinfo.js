@@ -180,7 +180,7 @@ class SysPanel {
         }
         c.strokeStyle = s.color; c.lineWidth = 1.4; c.stroke();
       }
-      c.fillStyle = "#8b94a3"; c.font = "9px monospace"; c.textAlign = "left";
+      c.fillStyle = "#b8c0cc"; c.font = "9px monospace"; c.textAlign = "left";
       c.fillText(`-${this.windowLabel()}`, 3, h - 3);
     }
   }

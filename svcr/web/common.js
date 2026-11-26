@@ -128,3 +128,70 @@ function pickDir(start, onPick) {
     { label: "취소" }, { label: "선택", cls: "primary", action: () => onPick(cur.value) }]);
   load(start || "/");
 }
+
+// "?" help icon with a balloon (hover or click; click pins it until clicked elsewhere).
+// content: string | Node | async () => string|Node (loaded each time the balloon opens)
+const TIP = { node: null, anchor: null, pinned: false, hideT: null };
+
+function tipNode() {
+  if (!TIP.node) {
+    TIP.node = el("div", { id: "tip", role: "tooltip" });
+    TIP.node.addEventListener("mouseenter", () => clearTimeout(TIP.hideT));
+    TIP.node.addEventListener("mouseleave", () => { if (!TIP.pinned) hideTip(150); });
+    document.body.append(TIP.node);
+    document.addEventListener("mousedown", e => {
+      if (TIP.pinned && !TIP.node.contains(e.target) && e.target !== TIP.anchor) hideTip(0, true);
+    });
+    document.addEventListener("keydown", e => { if (e.key === "Escape") hideTip(0, true); });
+    window.addEventListener("scroll", () => TIP.anchor && placeTip(), true);
+  }
+  return TIP.node;
+}
+
+function placeTip() {
+  const t = TIP.node, r = TIP.anchor.getBoundingClientRect();
+  const w = t.offsetWidth, h = t.offsetHeight, vw = innerWidth, vh = innerHeight;
+  let x = Math.min(Math.max(8, r.left - 10), vw - w - 8);
+  let y = r.bottom + 6;
+  if (y + h > vh - 8 && r.top - h - 6 > 8) y = r.top - h - 6;
+  t.style.left = `${x}px`; t.style.top = `${Math.max(8, Math.min(y, vh - h - 8))}px`;
+}
+
+async function showTip(anchor, content) {
+  const t = tipNode();
+  clearTimeout(TIP.hideT);
+  if (TIP.anchor && TIP.anchor !== anchor) TIP.anchor.classList.remove("pinned");
+  TIP.anchor = anchor;
+  const put = c => { t.replaceChildren(c && c.nodeType ? c : String(c ?? "")); placeTip(); };
+  t.classList.add("on");
+  if (typeof content === "function") {
+    put("불러오는 중…");
+    try { const c = await content(); if (TIP.anchor === anchor) put(c); }
+    catch (e) { if (TIP.anchor === anchor) put(`불러오지 못함: ${e.message}`); }
+  } else put(content);
+}
+
+function hideTip(delay = 0, force = false) {
+  clearTimeout(TIP.hideT);
+  TIP.hideT = setTimeout(() => {
+    if (TIP.pinned && !force) return;
+    TIP.pinned = false;
+    if (TIP.anchor) TIP.anchor.classList.remove("pinned");
+    TIP.anchor = null;
+    if (TIP.node) TIP.node.classList.remove("on");
+  }, delay);
+}
+
+function helpTip(content) {
+  const q = el("span", { class: "qhelp", tabindex: 0, role: "button", "aria-label": "도움말" }, "?");
+  q.addEventListener("mouseenter", () => { if (!TIP.pinned) showTip(q, content); });
+  q.addEventListener("mouseleave", () => { if (!TIP.pinned) hideTip(200); });
+  q.addEventListener("focus", () => { if (!TIP.pinned) showTip(q, content); });
+  q.addEventListener("blur", () => { if (!TIP.pinned) hideTip(200); });
+  q.addEventListener("click", e => {
+    e.preventDefault(); e.stopPropagation();
+    if (TIP.pinned && TIP.anchor === q) return hideTip(0, true);
+    TIP.pinned = true; q.classList.add("pinned"); showTip(q, content);
+  });
+  return q;
+}

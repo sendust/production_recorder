@@ -64,8 +64,9 @@ def mxf_partition_regions(f, size: int) -> List[tuple]:
 
 
 class _Job:
-    def __init__(self, src: str, dst: str):
+    def __init__(self, src: str, dst: str, limit_mbps: float = 0.0):
         self.src, self.dst = src, dst
+        self.limit = max(0.0, float(limit_mbps or 0)) * 1e6 / 8   # bytes/s, 0 = unlimited
         self.closed = False
         self.copied = 0
         self.size = 0
@@ -82,7 +83,7 @@ class _Job:
         return {"file": os.path.basename(self.src), "dst": self.dst, "state": self.state,
                 "copied": self.copied, "size": self.size, "pct": round(pct, 1),
                 "rate_mbps": round(self.rate * 8 / 1e6, 1), "error": self.error,
-                "closed": self.closed}
+                "closed": self.closed, "limit_mbps": round(self.limit * 8 / 1e6)}
 
     def close_files(self) -> None:
         for f in (self._fin, self._fout):
@@ -110,17 +111,19 @@ class CopyTransfer(TransferStrategy):
         self._thread: Optional[threading.Thread] = None
 
     # ------------------------------------------------------------- strategy API
-    def segment_opened(self, src: str, dst_dir: str) -> None:
+    def segment_opened(self, src: str, dst_dir: str, limit_mbps: float = 0.0) -> None:
         dst = os.path.join(dst_dir, os.path.basename(src))
         with self._lock:
-            if src in self._by_src:
+            old = self._by_src.get(src)
+            if old is not None and old.state not in ("done", "error"):
                 return
-            job = _Job(src, dst)
+            job = _Job(src, dst, limit_mbps)
             self._jobs.append(job)
             self._by_src[src] = job
             self._jobs = [j for j in self._jobs if j.state not in ("done", "error")
                           or time.time() - j.finished < 3600][-20:]
-        self.log.info("[%s] transfer queued %s -> %s", self.channel_name, src, dst)
+        self.log.info("[%s] transfer queued %s -> %s%s", self.channel_name, src, dst,
+                      f" (limited to {limit_mbps:g} Mbps)" if limit_mbps else "")
         self._ensure_thread()
         self._wake.set()
 
@@ -136,6 +139,11 @@ class CopyTransfer(TransferStrategy):
             jobs = [j.as_dict() for j in self._jobs[-5:]]
             active = sum(1 for j in self._jobs if j.state in ("waiting", "copying", "finalizing"))
         return {"method": self.method, "active": active, "jobs": jobs}
+
+    def clear_finished(self) -> None:
+        with self._lock:
+            self._jobs = [j for j in self._jobs if j.state not in ("done", "error")]
+            self._by_src = {j.src: j for j in self._jobs}
 
     def shutdown(self, wait: float = 30.0) -> None:
         """Let already-closed files finish (bounded), then stop."""
@@ -201,13 +209,23 @@ class CopyTransfer(TransferStrategy):
         budget = PER_TICK_BUDGET
         job._fin.seek(job.copied)
         job._fout.seek(job.copied)
-        while job.copied < size and budget > 0:
-            buf = job._fin.read(min(CHUNK, size - job.copied, budget))
+        t_start, sent = time.monotonic(), 0
+        chunk = CHUNK if not job.limit else max(256 * 1024, min(CHUNK, int(job.limit / 4)))
+        while job.copied < size and budget > 0 and not self._stop.is_set():
+            buf = job._fin.read(min(chunk, size - job.copied, budget))
             if not buf:
                 break
             job._fout.write(buf)
             job.copied += len(buf)
             budget -= len(buf)
+            sent += len(buf)
+            if job.limit:
+                # pace to the limit: sleep until this many bytes "may" have been sent
+                ahead = sent / job.limit - (time.monotonic() - t_start)
+                if ahead > 0:
+                    self._stop.wait(ahead)
+                if sent >= job.limit * 2:
+                    break    # give the other jobs of this channel a turn every ~2 s
         t0, c0 = job._rate_mark
         now = time.monotonic()
         if now - t0 >= 1.0:

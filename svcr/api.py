@@ -18,7 +18,7 @@ from pydantic import BaseModel
 from . import transfer as transfer_mod
 from .codecs import PRORES_PROFILES, codec_catalog
 from .config import ConfigError
-from .devices import list_decklink
+from .devices import list_decklink, list_formats
 from .files import FileError, FileManager
 from .engine import ALL_ACTIONS, VERSION
 from .mediamtx import yaml_snippet
@@ -178,6 +178,14 @@ def create_app(engine) -> FastAPI:
     def decklink(refresh: bool = False):
         return list_decklink(engine.ffmpeg, refresh)
 
+    @app.get("/api/v1/devices/decklink/formats", tags=["config"])
+    def decklink_formats(device: str):
+        """Input formats (format_code) supported by a DeckLink model."""
+        try:
+            return list_formats(engine.ffmpeg, device)
+        except RuntimeError as e:
+            raise HTTPException(502, f"format list failed: {e}")
+
     @app.get("/api/v1/fs/browse", tags=["config"])
     def browse(path: str = "/", check_write: bool = False):
         """Folder listing. check_write=true also creates/deletes a temp file to test writability."""
@@ -198,6 +206,33 @@ def create_app(engine) -> FastAPI:
     @app.get("/api/v1/files/roots", tags=["files"])
     def file_roots():
         return engine.files.roots()
+
+    @app.get("/api/v1/files/favorites", tags=["files"])
+    def file_favorites():
+        return engine.files.favorites()
+
+    @app.put("/api/v1/files/favorites", tags=["files"])
+    def put_file_favorites(favs: List[dict] = Body(...)):
+        """Replace the favourite list: [{"name": "NAS", "path": "/mnt/nas"}]."""
+        def mutate(cfg):
+            cfg.setdefault("files", {})["favorites"] = favs
+        try:
+            engine.config.update(mutate)
+        except ConfigError as e:
+            raise HTTPException(400, str(e))
+        return engine.files.favorites()
+
+    MEDIA_TYPES = {".mxf": "application/mxf", ".mov": "video/quicktime", ".mp4": "video/mp4",
+                   ".ts": "video/mp2t", ".m2ts": "video/mp2t", ".wav": "audio/wav"}
+
+    @app.api_route("/api/v1/files/raw/{path:path}", methods=["GET", "HEAD"], tags=["files"])
+    def file_raw(path: str):
+        """Stream a clip with HTTP Range support (seekable in mpv / VLC / ffplay).
+        Usage: `mpv http://host:port/api/v1/files/raw/mnt/rec/clip.mxf`"""
+        real = _files(engine.files.open_for_read, "/" + path.lstrip("/"))
+        ext = os.path.splitext(real)[1].lower()
+        return FileResponse(real, media_type=MEDIA_TYPES.get(ext, "application/octet-stream"),
+                            content_disposition_type="inline", filename=os.path.basename(real))
 
     @app.get("/api/v1/files/list", tags=["files"])
     def file_list(path: str):

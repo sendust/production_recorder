@@ -15,7 +15,7 @@
   <span id="dirty" class="pill warn" style="display:none">저장 안 됨</span>
   <button id="revert">되돌리기</button>
   <button class="primary" id="save">저장</button>
-  <nav><a href="/">녹화</a><a href="/gang" target="svcr_gang">Gang</a></nav>
+  <nav><a href="/">녹화</a><a href="/gang" target="svcr_gang">Gang</a><a href="/docs" target="svcr_api" title="HTTP API 문서 (OpenAPI)">API</a></nav>
 </header>
 <main>
   <div id="errors"></div>
@@ -25,17 +25,18 @@
       <button class="small primary" id="addCh">+ 채널 추가</button></div>
     <div class="bd" id="channels"></div>
   </section>
+  <hr class="chan-sep section-sep">
   <section class="panel">
     <div class="hd">녹화 / 파일명</div>
-    <div class="bd form" id="fRecording"></div>
+    <div class="bd kvgrid" id="fRecording"></div>
   </section>
   <section class="panel">
     <div class="hd">프리뷰 / MediaMTX</div>
-    <div class="bd form" id="fPreview"></div>
+    <div class="bd kvgrid" id="fPreview"></div>
   </section>
   <section class="panel">
     <div class="hd">제어 / 워치독 / 서버</div>
-    <div class="bd form" id="fControl"></div>
+    <div class="bd kvgrid" id="fControl"></div>
   </section>
 </main>
 <script src="/static/common.js"></script>

@@ -42,6 +42,9 @@ DEFAULTS: Dict[str, Any] = {
         "min_free_gb": 20,
         "transfer_method": "copy",
         "graceful_stop_sec": 20,
+        # transfer switched on while a recording is already running has to catch up the
+        # recorded part: cap that copy so it does not starve the recording disk
+        "transfer_limit_mbps": 300,
     },
     "watchdog": {
         "progress_timeout_sec": 8,
@@ -60,6 +63,8 @@ DEFAULTS: Dict[str, Any] = {
     "control": {"batch_mode": "delayed", "batch_stagger_ms": 300, "osc_enabled": True, "osc_port": 9000},
     "sysinfo": {"interval_sec": 1.0, "history_sec": 600, "disk_interval_sec": 5},
     "gang": {"hosts": []},
+    # file explorer favourites (lower pane): [{"name": "NAS", "path": "/mnt/nas"}]
+    "files": {"favorites": []},
     "channels": [],
 }
 
@@ -81,6 +86,10 @@ CHANNEL_DEFAULTS: Dict[str, Any] = {
     "fragmented": False,        # MP4/MOV only: fragmented file survives a crash
     "preview_port": 0,
 }
+
+# the file explorer runs as root: never let a favourite expose the system itself
+FAVORITE_DENY = ("/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/proc", "/root",
+                 "/run", "/sbin", "/snap", "/sys", "/usr", "/var")
 
 GANG_HOST_DEFAULTS = {"id": "", "label": "", "url": "", "channels": None}
 
@@ -160,6 +169,25 @@ def normalize(raw: dict) -> dict:
 
     if cfg["control"].get("batch_mode") not in ("synchronized", "delayed"):
         errors.append("control.batch_mode must be 'synchronized' or 'delayed'")
+
+    try:
+        cfg["recording"]["transfer_limit_mbps"] = float(cfg["recording"]["transfer_limit_mbps"])
+        if cfg["recording"]["transfer_limit_mbps"] < 0:
+            raise ValueError
+    except (TypeError, ValueError):
+        errors.append("recording.transfer_limit_mbps must be >= 0 (0 = unlimited)")
+
+    favs = []
+    for idx, f in enumerate(cfg["files"].get("favorites") or []):
+        path = os.path.normpath(str((f or {}).get("path", "")).strip() or ".")
+        if not path.startswith("/"):
+            errors.append(f"files.favorites[{idx}]: path must be absolute")
+            continue
+        if path == "/" or any(path == d or path.startswith(d + "/") for d in FAVORITE_DENY):
+            errors.append(f"files.favorites[{idx}]: system folder '{path}' cannot be a favourite")
+            continue
+        favs.append({"name": str(f.get("name") or os.path.basename(path) or path).strip(), "path": path})
+    cfg["files"]["favorites"] = favs
 
     for idx, h in enumerate(cfg["gang"]["hosts"]):
         if not str(h.get("url", "")).startswith("http"):

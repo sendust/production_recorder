@@ -244,3 +244,65 @@ def test_slow_encoder_restart_backoff_and_reset(engine, monkeypatch):
     assert wait_for(lambda: ch.restarts == 0 and ch.snapshot()["state"] == "RECORDING", 60), ch.snapshot()
     assert ch.rt_speed and ch.rt_speed > 0.9
     eng.command(1, "rec_stop")
+
+
+def test_transfer_midrecording_limited_and_locked(engine):
+    """Transfer switched on during a recording: allowed and rate-limited. Switching it off
+    during the recording is refused. The next REC (transfer off) clears the old results."""
+    eng, rec, nas = engine
+    eng.config.update(lambda c: (c["channels"][0].update(segment_enabled=False),
+                                 c["recording"].update(transfer_limit_mbps=40)))
+    wait_for(lambda: not eng.channel(1).cfg.get("segment_enabled"), 5)
+    st = lambda: eng.channel(1).snapshot()
+    eng.command(1, "test_on")
+    eng.command(1, "rec_start")
+    assert wait_for(lambda: st()["state"] == "RECORDING" and st()["current_file"])
+    time.sleep(3)
+    assert eng.command(1, "transfer_on")["ok"]
+    assert wait_for(lambda: st()["transfer_status"] and st()["transfer_status"]["jobs"], 5)
+    job = st()["transfer_status"]["jobs"][-1]
+    assert job["limit_mbps"] == 40 and st()["transfer_limited"]
+    r = eng.command(1, "transfer_off")
+    assert not r["ok"] and "녹화 중" in r["error"]
+    assert not eng.command(1, "transfer_toggle")["ok"]
+    assert st()["transfer"] is True
+    time.sleep(2)
+    rates = [j["rate_mbps"] for j in st()["transfer_status"]["jobs"] if j["state"] == "copying"]
+    assert all(x <= 40 * 1.3 for x in rates), rates
+    eng.command(1, "rec_stop")
+    assert wait_for(lambda: st()["state"] == "STOPPED")
+    assert wait_for(lambda: st()["transfer_status"]["jobs"][-1]["state"] == "done", 60)
+    f = st()["transfer_status"]["jobs"][-1]["file"]
+    assert filecmp.cmp(rec / f, nas / f, shallow=False)
+    # stopped: transfer can be switched off; a new REC without transfer drops the old results
+    assert eng.command(1, "transfer_off")["ok"]
+    wait_for(lambda: st()["transfer"] is False, 3)
+    eng.command(1, "rec_start")
+    assert wait_for(lambda: st()["state"] == "RECORDING")
+    assert st()["transfer_status"]["jobs"] == [] and not st()["transfer_limited"]
+    eng.command(1, "rec_stop")
+    assert wait_for(lambda: st()["state"] == "STOPPED")
+
+
+def test_favorites_and_range_streaming(engine, tmp_path):
+    from fastapi.testclient import TestClient
+    from svcr.api import create_app
+    eng, rec, _ = engine
+    fav = tmp_path / "fav"
+    fav.mkdir()
+    (fav / "clip.ts").write_bytes(bytes(range(256)) * 40)
+    os.utime(fav / "clip.ts", (time.time() - 60, time.time() - 60))   # not "being recorded"
+    c = TestClient(create_app(eng))
+    assert c.put("/api/v1/files/favorites", json=[{"name": "/etc", "path": "/etc"}]).status_code == 400
+    r = c.put("/api/v1/files/favorites", json=[{"name": "즐겨찾기", "path": str(fav)}])
+    assert r.status_code == 200 and r.json()[0]["name"] == "즐겨찾기"
+    listing = c.get("/api/v1/files/list", params={"path": str(fav)}).json()
+    assert [e["name"] for e in listing["entries"]] == ["clip.ts"] and listing["root"] == str(fav)
+    url = "/api/v1/files/raw" + str(fav / "clip.ts")
+    r = c.get(url, headers={"Range": "bytes=256-511"})
+    assert r.status_code == 206 and r.content == bytes(range(256))
+    assert r.headers["content-range"] == f"bytes 256-511/{256 * 40}"
+    assert c.get("/api/v1/files/raw/etc/passwd").status_code == 403
+    assert c.post("/api/v1/files/rename", json={"path": str(fav / "clip.ts"), "new_name": "b.ts"}).status_code == 200
+    assert c.put("/api/v1/files/favorites", json=[]).status_code == 200
+    assert c.get("/api/v1/files/list", params={"path": str(fav)}).status_code == 403
