@@ -113,3 +113,27 @@ def test_mxf_rip_parser(tmp_path):
     p.write_bytes(bytes(data))
     with open(p, "rb") as f:
         assert mxf_partition_regions(f, os.path.getsize(p)) == [(0, 24), (100, 21)]
+
+
+def test_audio_depth_option():
+    assert normalize({"channels": [{"id": 1}]})["channels"][0]["audio_depth"] == 16
+    cmd = build_command({**CH, "audio_depth": 32}, record=True, test=False,
+                        profile=get_profile("xdcam50"), output_path="/r/x.mxf")
+    assert cmd[cmd.index("-audio_depth") + 1] == "32"
+    with pytest.raises(ConfigError, match="audio_depth"):
+        normalize({"channels": [{"id": 1, "audio_depth": 24}]})
+
+
+def test_fragmented_only_for_mp4_mov():
+    assert normalize({"channels": [{"id": 1}]})["channels"][0]["fragmented"] is False
+    seg = build_command(CH, record=True, test=False, profile=get_profile("prores_mov"),
+                        output_path="/r/%H.mov", segmented=True, fragmented=True)
+    assert "movflags=+frag_keyframe+empty_moov+default_base_moof" in seg[seg.index("-segment_format_options") + 1]
+    one = build_command(CH, record=True, test=False, profile=get_profile("xdcamex"),
+                        output_path="/r/x.mp4", fragmented=True)
+    assert "-movflags" in one
+    off = build_command(CH, record=True, test=False, profile=get_profile("xdcamex"), output_path="/r/x.mp4")
+    assert "-movflags" not in off
+    mxf = build_command(CH, record=True, test=False, profile=get_profile("xdcam50"),
+                        output_path="/r/x.mxf", fragmented=True)
+    assert "-movflags" not in mxf and "-segment_format_options" not in mxf

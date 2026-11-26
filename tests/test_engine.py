@@ -90,3 +90,24 @@ def test_transfer_refused_for_mov(engine):
     wait_for(lambda: eng.channel(1).cfg.get("codec") == "prores_mov", 5)
     r = eng.command(1, "transfer_on")
     assert not r["ok"] and "disabled" in r["error"]
+
+
+@pytest.mark.parametrize("codec,fragmented", [("prores_mov", True), ("xdcamex", True), ("xdcamex", False)])
+def test_fragmented_survives_sigkill(tmp_path, codec, fragmented):
+    import signal
+    import subprocess
+    from svcr.codecs import get_profile
+    from svcr.ffcmd import build_command
+    prof = get_profile(codec, "lt")
+    out = str(tmp_path / f"%H%M%S.{prof.ext}")
+    cmd = build_command({"id": 1}, record=True, test=True, profile=prof, output_path=out,
+                        segmented=True, segment_sec=600, fragmented=fragmented)
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(5)
+    p.send_signal(signal.SIGKILL)
+    p.wait()
+    (f,) = os.listdir(tmp_path)
+    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
+                        str(tmp_path / f)], capture_output=True, text=True)
+    playable = r.returncode == 0 and r.stdout.strip() not in ("", "N/A") and float(r.stdout) > 2
+    assert playable == fragmented

@@ -63,10 +63,12 @@ function channelEditor(ch) {
   const example = el("span", { class: "mono muted" });
   const codecInfo = () => META.codecs.find(c => c.id === ch.codec) || {};
   const proresRow = el("span");
+  const fragRow = el("span");
   const xferNote = el("span", { class: "h" });
   const refresh = () => {
     example.textContent = exampleName(ch);
     proresRow.style.display = codecInfo().prores ? "" : "none";
+    fragRow.style.display = codecInfo().fragmentable ? "" : "none";
     xferNote.textContent = codecInfo().transfer_allowed ? "녹화 완료/진행 중 파일을 이 경로로 전송" : "이 코덱(MOV/MP4)은 전송 비활성";
     box.classList.toggle("disabled", !ch.enabled);
   };
@@ -98,12 +100,22 @@ function channelEditor(ch) {
         options: META.codecs.map(c => ({ value: c.id, label: c.label })), onchange: refresh })),
       (proresRow.append(field("ProRes 프로파일", bind(ch, "prores_profile", "select", {
         options: [{ value: "hq", label: "HQ" }, { value: "normal", label: "422 (Normal)" }, { value: "lt", label: "LT" }] }))), proresRow),
+      (fragRow.append(field("fMP4 / fMOV (fragmented)",
+        el("label", { class: "chk" }, bind(ch, "fragmented", "bool"), "fragmented 로 저장"),
+        "켜면: ffmpeg 가 비정상 종료돼도 그 직전까지 재생 가능 (1초 단위 조각). " +
+        "끄면(기본): 일반 MP4/MOV — 편집기 호환성 최상, 단 비정상 종료 시 파일 전체를 열 수 없음. " +
+        "일부 편집기(특히 Avid)는 fragmented 파일을 못 읽을 수 있으니 사용 전 확인")), fragRow),
       field("녹화 경로 (rec_path)", pathInput(ch, "rec_path")),
       field("전송 경로 (target_path)", pathInput(ch, "target_path"), xferNote),
       field("파일명 prefix", bind(ch, "prefix", "text", { onchange: refresh, placeholder: "예: SBS" }), "{prefix} 위치에 'prefix_' 로 들어감"),
       field("세그먼트 녹화", el("label", { class: "chk" }, bind(ch, "segment_enabled", "bool"), "파일 나누기 사용")),
       field("세그먼트 주기 (분)", bind(ch, "segment_minutes", "number", { step: "1" })),
       field("입력 포맷 (format_code)", bind(ch, "format_code", "text"), "1080i59.94 = Hi59"),
+      field("오디오 입력 비트", bind(ch, "audio_depth", "select", {
+        options: [{ value: 16, label: "16 bit (기본)" }, { value: 32, label: "32 bit (24bit 소스 보존)" }],
+        onchange: () => { ch.audio_depth = Number(ch.audio_depth); } }),
+        "DeckLink 에서 받는 오디오 정밀도. 16bit: 기존과 동일, 24bit SDI 오디오의 하위 8bit 가 잘림. " +
+        "32bit: SDI 오디오 24bit 그대로 받아 PCM 24bit 녹화에 손실 없음 (XDCAM EX 는 저장이 16bit 라 효과 없음, AC3 는 영향 미미)"),
       field("추가 입력 옵션", bind(ch, "input_extra", "text", { placeholder: "예: -raw_format yuv422p10" }), "고급: ffmpeg decklink 입력 옵션"),
       field("파일명 예시", example)));
   refresh();
@@ -125,7 +137,7 @@ function addChannel() {
   CFG.channels.push({ id, name: `CH${id}`, enabled: true, device: free ? free.name : "",
     format_code: "Hi59", input_extra: "", codec: last.codec || "xdcam50", prores_profile: "hq",
     rec_path: last.rec_path || "/mnt/rec", target_path: last.target_path || "", prefix: "",
-    segment_enabled: true, segment_minutes: 60 });
+    segment_enabled: true, segment_minutes: 60, audio_depth: 16, fragmented: false });
   setDirty(true); renderChannels();
 }
 

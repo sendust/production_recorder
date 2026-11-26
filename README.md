@@ -95,6 +95,13 @@ rec_path 여유 공간이 `min_free_gb` 아래로 떨어지면 녹화를 정지�
 파일명 규칙(설정 → 녹화/파일명): `{prefix}{tag}{name}_{date}_{time}` (토큰: `{prefix} {tag} {name} {id} {host} {codec} {date} {time}`).
 세그먼트 녹화를 켜면 `{date}/{time}` 은 세그먼트마다 새 시각으로 바뀝니다.
 
+채널별 선택 옵션(설정 → 채널):
+
+| 옵션 | 기본값 | 설명 |
+|---|---|---|
+| 오디오 입력 비트 (`audio_depth`) | 16 | DeckLink 오디오를 16bit 또는 32bit로 받음. 32bit로 받으면 SDI 24bit 오디오가 PCM 24bit 녹화에 손실 없이 들어감. 소스가 16bit 정밀도면 결과가 같음 |
+| fMP4 / fMOV (`fragmented`) | false | MP4/MOV 코덱만 해당. 켜면 1초 조각으로 저장해서 ffmpeg 가 비정상 종료(kill -9, 정전)돼도 직전까지 재생됨. 끄면 일반 MP4/MOV 라서 호환성이 가장 좋지만 비정상 종료 시 그 파일 전체를 열 수 없음. 일부 편집기(특히 Avid)는 fragmented 를 못 읽을 수 있음 |
+
 알려진 제약: ffmpeg muxer 특성상 MOV/MP4 의 필드 순서 메타데이터가 `tb` 로, ProRes-MXF 는 `progressive` 로 표시됩니다(비트스트림 자체는 TFF interlaced).
 
 ## 전송 (transfer)

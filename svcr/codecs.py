@@ -33,6 +33,10 @@ class CodecProfile:
     nominal_mbps: float
     extra_out_args: List[str] = field(default_factory=list)
 
+    @property
+    def fragmentable(self) -> bool:
+        return self.muxer in ("mp4", "mov")
+
 
 def _prores_args(profile: str) -> List[str]:
     return ["-c:v", "prores_ks", "-profile:v", str(PRORES_PROFILES[profile]), "-vendor", "apl0",
@@ -83,4 +87,5 @@ def get_profile(codec: str, prores_profile: str = "hq") -> CodecProfile:
 
 def codec_catalog() -> List[dict]:
     return [{"id": k, "label": v["label"], "ext": v["ext"], "transfer_allowed": v["transfer"],
-             "prores": k.startswith("prores")} for k, v in CODECS.items()]
+             "prores": k.startswith("prores"), "fragmentable": v["ext"] in ("mp4", "mov")}
+            for k, v in CODECS.items()]

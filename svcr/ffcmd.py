@@ -18,6 +18,9 @@ from typing import List, Optional
 from .codecs import CodecProfile
 
 AUDIO_PAIRS = ("12", "34", "56", "78")
+# Fragmented MP4/MOV: a moof every second, no moov needed at the end -> playable after a crash.
+FRAG_MOVFLAGS = "+frag_keyframe+empty_moov+default_base_moof"
+FRAG_DURATION_US = "1000000"
 _UNSAFE = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
 
 
@@ -76,7 +79,9 @@ def input_args(ch: dict, test: bool) -> List[str]:
                 "-re", "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000:beep_factor=4"]
     if not ch.get("device"):
         raise ValueError(f"channel {ch.get('id')} has no DeckLink device configured")
-    return (["-f", "decklink", "-format_code", ch.get("format_code") or "Hi59", "-channels", "8"]
+    depth = str(ch.get("audio_depth") or 16)
+    return (["-f", "decklink", "-format_code", ch.get("format_code") or "Hi59", "-channels", "8",
+             "-audio_depth", depth]
             + shlex.split(ch.get("input_extra") or "")
             + ["-i", ch["device"]])
 
@@ -92,7 +97,7 @@ def _preview_video_args(plan: PreviewPlan) -> List[str]:
 def build_command(ch: dict, *, record: bool, test: bool, profile: Optional[CodecProfile],
                   output_path: str = "", segmented: bool = False, segment_sec: float = 3600,
                   preview: Optional[PreviewPlan] = None, timecode: str = "",
-                  ffmpeg: str = "ffmpeg") -> List[str]:
+                  ffmpeg: str = "ffmpeg", fragmented: bool = False) -> List[str]:
     if not record and preview is None:
         raise ValueError("nothing to do: neither record nor preview")
     vin = "[0:v]"
@@ -164,13 +169,19 @@ def build_command(ch: dict, *, record: bool, test: bool, profile: Optional[Codec
         if profile.timecode and timecode:
             cmd += ["-timecode", timecode]
         cmd += profile.extra_out_args
+        frag = fragmented and profile.fragmentable
         if segmented:
             cmd += ["-f", "segment", "-segment_format", profile.muxer,
                     "-segment_time", f"{segment_sec:g}", "-strftime", "1"]
+            if frag:
+                cmd += ["-segment_format_options",
+                        f"movflags={FRAG_MOVFLAGS}:frag_duration={FRAG_DURATION_US}"]
             if profile.timecode:
                 cmd += ["-increment_tc", "1"]
             cmd += [output_path]
         else:
+            if frag:
+                cmd += ["-movflags", FRAG_MOVFLAGS, "-frag_duration", FRAG_DURATION_US]
             cmd += ["-f", profile.muxer, output_path]
 
     if preview:

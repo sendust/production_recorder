@@ -26,9 +26,9 @@ from .codecs import get_profile
 from .ffcmd import PreviewPlan, build_command, dropframe_timecode, render_basename
 from .proc import FFmpegProcess
 
-INPUT_KEYS = ("device", "format_code", "input_extra", "preview_port")
+INPUT_KEYS = ("device", "format_code", "input_extra", "audio_depth", "preview_port")
 RECORD_KEYS = INPUT_KEYS + ("codec", "prores_profile", "rec_path", "segment_enabled",
-                            "segment_minutes", "name", "prefix")
+                            "segment_minutes", "fragmented", "name", "prefix")
 
 
 class Channel(threading.Thread):
@@ -263,7 +263,8 @@ class Channel(threading.Thread):
             cmd = build_command(cfg, record=(mode == "record"), test=test, profile=profile,
                                 output_path=out or "", segmented=segmented,
                                 segment_sec=float(cfg["segment_minutes"]) * 60, preview=preview,
-                                timecode=dropframe_timecode(), ffmpeg=self.ctx.ffmpeg)
+                                timecode=dropframe_timecode(), ffmpeg=self.ctx.ffmpeg,
+                                fragmented=bool(cfg.get("fragmented")))
         except Exception as e:
             self._release_nvenc()
             self._schedule_retry(f"cannot start: {e}")
@@ -476,6 +477,7 @@ class Channel(threading.Thread):
             "prores_profile": cfg.get("prores_profile"), "nominal_mbps": mbps,
             "rec_path": cfg.get("rec_path"), "target_path": cfg.get("target_path"),
             "segment_enabled": cfg.get("segment_enabled"), "segment_minutes": cfg.get("segment_minutes"),
+            "audio_depth": cfg.get("audio_depth", 16), "fragmented": bool(cfg.get("fragmented")),
             "state": self.state, "reason": self.reason, "mode": self.mode,
             "record": self.want["record"], "monitor": self.want["monitor"], "test": self.want["test"],
             "transfer": self.want["transfer"], "tag": self.want["tag"], "owner": self.owner,

@@ -62,6 +62,7 @@ CHANNEL_DEFAULTS: Dict[str, Any] = {
     "device": "",
     "format_code": "Hi59",
     "input_extra": "",
+    "audio_depth": 16,          # DeckLink audio capture bit depth: 16 | 32
     "codec": "xdcam50",
     "prores_profile": "hq",
     "rec_path": "/tmp/svcr_rec",
@@ -69,6 +70,7 @@ CHANNEL_DEFAULTS: Dict[str, Any] = {
     "prefix": "",
     "segment_enabled": True,
     "segment_minutes": 60,
+    "fragmented": False,        # MP4/MOV only: fragmented file survives a crash
     "preview_port": 0,
 }
 
@@ -108,6 +110,13 @@ def normalize(raw: dict) -> dict:
         ch["name"] = str(ch["name"] or f"CH{ch['id']}").strip()
         ch["enabled"] = bool(ch["enabled"])
         ch["segment_enabled"] = bool(ch["segment_enabled"])
+        ch["fragmented"] = bool(ch["fragmented"])
+        try:
+            ch["audio_depth"] = int(ch["audio_depth"])
+        except (TypeError, ValueError):
+            ch["audio_depth"] = 0
+        if ch["audio_depth"] not in (16, 32):
+            errors.append(f"{where} ({ch['name']}): audio_depth must be 16 or 32")
         if ch["codec"] not in CODECS:
             errors.append(f"{where} ({ch['name']}): unknown codec '{ch['codec']}'")
         if ch["prores_profile"] not in PRORES_PROFILES:
