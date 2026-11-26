@@ -56,11 +56,15 @@ def get_profile(codec: str, prores_profile: str = "hq") -> CodecProfile:
     pcm24 = 8 * 48000 * 24 / 1e6
     pcm16 = 8 * 48000 * 16 / 1e6
     if codec == "xdcam50":
+        # Identical to the production parameters of svcr2026 (closed GOP, strict GOP, bt709 tags).
         return CodecProfile(
             "xdcam50", CODECS[codec]["label"], "mxf", "mxf", True,
-            ["-c:v", "mpeg2video", "-pix_fmt", "yuv422p", "-profile:v", "0", "-level:v", "2",
-             "-b:v", "50M", "-minrate", "50M", "-maxrate", "50M",
-             "-bufsize", "36408333", "-rc_init_occupancy", "36408333"] + _MPEG2_INTERLACED,
+            ["-flags", "+ildct+ilme+cgop", "-field_order", "tt", "-c:v", "mpeg2video",
+             "-pix_fmt", "yuv422p", "-profile:v", "0", "-level:v", "2",
+             "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+             "-sc_threshold", "1000000000", "-g", "15", "-bf", "2", "-trellis", "0",
+             "-mpv_flags", "strict_gop", "-b:v", "50M", "-maxrate", "50M", "-minrate", "50M",
+             "-bufsize", "35000k"],
             "mono8_pcm24", True, 50 + pcm24)
     if codec == "xdcamex":
         return CodecProfile(

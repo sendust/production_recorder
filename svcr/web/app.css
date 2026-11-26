@@ -96,6 +96,9 @@ section.panel.collapsed > .bd { display: none; }
 .card .ctrl .bigbtn { min-width: 64px; font-weight: 700; }
 .card .reason { padding: 0 9px 6px; font-size: 12px; color: var(--warn); min-height: 0; }
 .card .reason:empty { display: none; }
+.card .tagrow { display: flex; gap: 6px; align-items: center; padding: 0 9px 6px; }
+.card .tagrow input { min-width: 0; }
+.card .tagrow input.dirty { border-color: var(--warn); }
 .xfer { height: 6px; background: #0b0e12; border-radius: 3px; overflow: hidden; }
 .xfer > i { display: block; height: 100%; background: var(--accent); }
 

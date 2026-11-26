@@ -44,6 +44,16 @@ class Card {
     this.xferEl = el("div");
     this.reasonEl = el("div", { class: "reason" });
 
+    // File name tag ({tag} token). Applies from the next recording/file the channel starts.
+    this.tagInput = el("input", { type: "text", class: "grow", placeholder: "파일명 태그 (예: 12시 뉴스)", maxlength: 50 });
+    this.tagBtn = el("button", { class: "small", onclick: () => this.applyTag() }, "태그 적용");
+    this.tagNote = el("span", { class: "muted", style: "font-size:11px" });
+    this.tagInput.addEventListener("input", () => this.markTagDirty());
+    this.tagInput.addEventListener("keydown", e => {
+      if (e.key === "Enter") this.applyTag();
+      if (e.key === "Escape") { this.tagInput.value = this.snap.tag || ""; this.markTagDirty(); this.tagInput.blur(); }
+    });
+
     this.recBtn = el("button", { class: "rec bigbtn", onclick: () => this.act("rec_start") }, "● REC");
     this.stopBtn = el("button", { class: "bigbtn", onclick: () => this.stop() }, "■ STOP");
     this.monChk = this.check("입력확인", v => this.act(v ? "monitor_on" : "monitor_off"));
@@ -54,6 +64,7 @@ class Card {
       el("div", { class: "hd" }, this.stateEl, this.nameEl, el("span", { class: "id" }, `#${snap.id}`), this.timeEl),
       el("div", { class: "media" }, el("div", { class: "vid" }, this.video, this.ovl, this.badge), this.meters),
       el("div", { class: "info" }, this.fileEl, this.statsEl, this.xferEl),
+      el("div", { class: "tagrow" }, this.tagInput, this.tagBtn, this.tagNote),
       this.reasonEl,
       el("div", { class: "ctrl" }, this.recBtn, this.stopBtn, this.monChk.label, this.testChk.label,
         this.xferChk.label, el("span", { class: "grow" }),
@@ -71,6 +82,19 @@ class Card {
   async act(action, value) {
     try { await api("POST", `/api/v1/channels/${this.id}/${action}`, value === undefined ? undefined : { value }); }
     catch (e) { toast(`${this.snap.name}: ${e.message}`, true); }
+  }
+
+  markTagDirty() {
+    const dirty = this.tagInput.value.trim() !== (this.snap.tag || "");
+    this.tagInput.classList.toggle("dirty", dirty);
+    this.tagBtn.classList.toggle("primary", dirty);
+  }
+
+  async applyTag() {
+    const v = this.tagInput.value.trim();
+    await this.act("set_tag", v);
+    toast(`${this.snap.name}: 태그 ${v ? `'${v}'` : "삭제"}${this.snap.record ? " — 다음 녹화부터 적용" : ""}`);
+    this.tagInput.blur();
   }
 
   stop() {
@@ -117,6 +141,11 @@ class Card {
         el("div", { class: "xfer" }, el("i", { style: `width:${j.pct}%` })));
     }
     this.reasonEl.textContent = [s.reason, s.pending].filter(Boolean).join(" · ");
+    // never overwrite what the operator is typing
+    if (document.activeElement !== this.tagInput && !this.tagInput.classList.contains("dirty")) this.tagInput.value = s.tag || "";
+    if (document.activeElement !== this.tagInput) this.markTagDirty();
+    this.tagNote.textContent = s.record && s.session_tag && s.session_tag !== s.tag
+      ? `현재 녹화: '${s.session_tag}'` : (s.record ? "변경은 다음 녹화부터" : "");
     this.ovl.textContent = s.preview.active ? "" : (s.mode ? "프리뷰 없음 (MediaMTX)" : (s.state === "RETRY" ? "재시도 대기" : "입력 확인 꺼짐"));
     this.setPreview(s.preview.active, s.preview.paths);
   }

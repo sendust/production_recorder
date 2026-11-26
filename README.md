@@ -75,6 +75,7 @@ MediaMTX API 를 쓸 수 없으면 `GET /api/v1/mediamtx/yaml` 결과를 mediamt
 - **입력확인 체크박스**: 녹화하지 않을 때도 ffmpeg 을 띄워 프리뷰와 레벨미터를 보여줍니다. 녹화 중에는 항상 보입니다.
 - **REC**: 녹화 시작. 입력확인 중이었다면 ffmpeg 을 녹화 모드로 다시 시작합니다(DeckLink 는 한 프로세스만 열 수 있으므로 1~2초 끊김).
 - **STOP**: 녹화를 정지합니다. 입력확인이 켜져 있으면 입력확인 상태로 돌아갑니다.
+- **파일명 태그**: 카드의 입력칸에 쓰고 Enter(또는 "태그 적용"). 파일명 규칙의 `{tag}` 자리에 들어가며 다음 녹화부터 적용됩니다. 예약 녹화는 예약 제목이 우선합니다.
 - **TEST**: DeckLink 대신 테스트 신호를 씁니다(컬러바 + 1 kHz, 1080i59.94 TFF, 8ch).
 - **전송**: 녹화하면서 target_path 로 복사합니다. MOV/MP4 코덱은 전송할 수 없습니다.
 - 서버를 재시작해도 각 채널의 녹화/입력확인/TEST/전송 상태가 `state.json` 에서 그대로 복구됩니다.
@@ -86,7 +87,7 @@ rec_path 여유 공간이 `min_free_gb` 아래로 떨어지면 녹화를 정지�
 
 | 코덱 | 컨테이너 | 비디오 | 오디오 | 전송 |
 |---|---|---|---|---|
-| XDCAM HD422 50 | MXF (OP1a) | MPEG-2 4:2:2 50 Mbps CBR, GOP 15, interlaced | PCM 24bit ×8 mono | O |
+| XDCAM HD422 50 | MXF (OP1a) | MPEG-2 4:2:2 50 Mbps CBR, GOP 15 closed GOP(strict), bt709, interlaced — svcr2026 운영 파라미터와 동일 | PCM 24bit ×8 mono | O |
 | XDCAM EX 35 | MP4 | MPEG-2 4:2:0 35 Mbps, interlaced | PCM 16bit ×8 mono | X |
 | ProRes 422 HQ/422/LT | MOV | prores_ks, 10bit 4:2:2, interlaced | PCM 24bit ×8 mono | X |
 | ProRes 422 HQ/422/LT | MXF | prores_ks | PCM 24bit ×8 mono | O |
