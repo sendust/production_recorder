@@ -1,0 +1,169 @@
+# SVCR 외부 제어 API / 프로토콜
+
+## 1. 프로토콜 제안
+
+| 용도 | 프로토콜 | 이유 |
+|---|---|---|
+| **기본 제어/상태 (모든 장치)** | **HTTP REST + JSON** (OpenAPI 3) | 어디서나 쓰는 표준. `/openapi.json` 으로 스키마가 자동 생성되어 문서·클라이언트 코드 생성 가능. Stream Deck(Companion *Generic HTTP*), ESP32 `HTTPClient`, curl, 다른 서버 모두 그대로 사용 |
+| **버튼/택트 스위치 (저지연, 피드백)** | **OSC 1.0 over UDP** | 방송/공연 업계 사실상 표준 제어 프로토콜. Bitfocus Companion, QLab, TouchOSC 기본 지원, ESP32 용 라이브러리(CNMAT OSC) 존재. 연결 없이 패킷 하나로 동작 → MCU 에 가볍고 빠름. 구독하면 상태(tally) 를 push 받음 |
+| **웹 UI / 대시보드 실시간 상태** | **Server-Sent Events** (`/api/v1/events`) | HTTP 그대로, 브라우저 기본 지원, 자동 재연결 |
+| **Gang (호스트 간)** | HTTP REST (`/api/v1/status`, `/api/v1/batch`) | 같은 API 를 재사용 → 별도 프로토콜 불필요 |
+
+나중에 확장할 수 있는 표준 프로토콜:
+- **Ember+** (Lawo, 방송 장비 제어 표준), **NMOS IS-05/IS-07** (IP 방송 연결/이벤트·tally): 방송국 통합 제어 시스템(VSM, Cerebrum 등)과 연동할 때
+- **MQTT**: ESP32 다수를 브로커 하나로 묶을 때 (토픽 `svcr/<host>/ch/<id>/state`)
+
+> 보안: 현재 인증이 없으므로 **제작 LAN 안에서만** 사용합니다. 외부망에 노출하지 마세요.
+
+## 2. 공통 개념
+
+- 채널 id: 화면 카드의 `#번호` (정수)
+- 채널 상태(`state`): `STOPPED`, `MONITOR`(입력확인), `RECORDING`, `STARTING`, `STOPPING`, `RETRY`(자동 재시작 대기), `ERROR`
+- 운영자가 바꾸는 값(intent): `record`, `monitor`(입력확인 체크박스), `test`, `transfer`
+- 동작(action):
+
+| action | 의미 |
+|---|---|
+| `rec_start` / `rec_stop` / `rec_toggle` | 녹화 시작/정지/토글 (`value` = 이번 녹화 파일명 태그, 선택) |
+| `monitor_on` / `monitor_off` / `monitor_toggle` | 입력확인 (녹화 안 할 때도 프리뷰/레벨미터) |
+| `test_on` / `test_off` / `test_toggle` | 테스트 신호 (컬러바+1 kHz). 녹화 중 변경은 다음 녹화부터 적용 |
+| `transfer_on` / `transfer_off` / `transfer_toggle` | target path 전송 (MOV/MP4 코덱은 거부됨) |
+| `set_target_path` | `value` = 새 target 절대 경로 (다음 세그먼트부터 적용) |
+| `set_tag` | `value` = 기본 파일명 태그 |
+
+여러 채널에 `rec_start`, `monitor_on` 을 한꺼번에 보내면 DeckLink 초기화 부하를 나누려고 `control.batch_stagger_ms` (기본 300 ms) 간격으로 순서대로 시작합니다.
+
+## 3. HTTP
+
+인터랙티브 문서는 `http://<host>:8100/docs` 에 있습니다.
+
+### 3.1 단순 제어 (Stream Deck / ESP32 / 브라우저 북마크)
+
+```
+GET|POST /api/v1/ctl/<target>/<action>[?value=...]
+  target = 채널 id | "1,3,4" | all
+  응답 text/plain:  "OK rec_start 1\n"   또는   "ERR <message>\n" (HTTP 4xx)
+```
+
+```bash
+curl http://rec1:8100/api/v1/ctl/1/rec_start
+curl "http://rec1:8100/api/v1/ctl/1/rec_start?value=NEWS9"
+curl http://rec1:8100/api/v1/ctl/all/rec_stop
+curl http://rec1:8100/api/v1/ctl/2/monitor_toggle
+```
+
+### 3.2 Tally (MCU 용 최소 상태)
+
+```
+GET /api/v1/tally            ->  text/plain   "1=REC\n2=MON\n3=STOP\n"
+GET /api/v1/tally?format=json -> {"1":"REC","2":"MON","3":"STOP"}
+값: REC | MON | STOP | WAIT(시작/정지/재시도 중) | ERR
+```
+
+### 3.3 JSON API
+
+| method | path | body | 설명 |
+|---|---|---|---|
+| GET | `/api/v1/info` | | 호스트 이름, 버전, NVENC, MediaMTX, OSC 포트 |
+| GET | `/api/v1/status` | | 간단한 호스트+채널 상태 (gang 이 사용) |
+| GET | `/api/v1/channels` | | 채널 전체 상세 상태 |
+| GET | `/api/v1/channels/{id}` | | 채널 하나 |
+| POST | `/api/v1/channels/{id}/{action}` | `{"value": ...}` (선택) | 채널 하나 제어 |
+| POST | `/api/v1/batch` | `{"channels": [1,2] \| "all", "action": "...", "value": ...}` | 여러 채널 제어 |
+| GET | `/api/v1/channels/{id}/ffmpeg-log` | | ffmpeg 명령 + 마지막 로그 |
+| GET | `/api/v1/events?topics=channels,sysinfo,log,schedules,gang` | | SSE 스트림 |
+| GET / PUT | `/api/v1/config` | config 전체 | 설정 읽기/저장 (검증 실패 시 400) |
+| GET | `/api/v1/devices/decklink` | | DeckLink 입력 목록 |
+| GET/POST/PUT/DELETE | `/api/v1/schedules[/{id}]` | | 예약 녹화 |
+| GET | `/api/v1/sysinfo`, `/api/v1/sysinfo/history` | | 시스템 상태 |
+| GET | `/api/v1/mediamtx/yaml` | | MediaMTX API 를 못 쓸 때 쓰는 고정 경로 설정 |
+
+## 4. OSC (UDP, 기본 포트 9000)
+
+| 주소 | 인자 | 동작 |
+|---|---|---|
+| `/svcr/ch/<id>/rec` | `i 1` 시작 / `i 0` 정지 / 인자 없음 = 토글, `s` = 파일 태그(선택) | 녹화 |
+| `/svcr/ch/<id>/stop` | | 녹화 정지 |
+| `/svcr/ch/<id>/monitor` | `i 1/0` 또는 없음(토글) | 입력확인 |
+| `/svcr/ch/<id>/test` | `i 1/0` 또는 없음 | TEST |
+| `/svcr/ch/<id>/transfer` | `i 1/0` 또는 없음 | 전송 |
+| `/svcr/all/rec`, `/svcr/all/monitor` | `i 1/0` | 전체 채널 |
+| `/svcr/all/stop` | | 전체 정지 |
+| `/svcr/status` | | 보낸 쪽 IP:포트로 전체 상태 응답 |
+| `/svcr/subscribe` | `i <port>` (선택, 기본: 보낸 포트) | 10분 동안 상태 변화 push (계속 받으려면 주기적으로 다시 보냄) |
+
+상태(feedback) 메시지:
+
+```
+/svcr/ch/<id>/state     s  REC|MON|STOP|WAIT|ERR
+/svcr/ch/<id>/rec       i  0|1
+/svcr/ch/<id>/monitor   i  0|1
+/svcr/ch/<id>/test      i  0|1
+/svcr/ch/<id>/transfer  i  0|1
+/svcr/ch/<id>/time      s  HH:MM:SS (녹화 시간)
+/svcr/ch/<id>/name      s  채널 이름
+```
+
+## 5. Stream Deck (Bitfocus Companion)
+
+**OSC (권장, 버튼 색까지 동기화)**
+1. Connections → *Generic: OSC* 추가 → Target IP = 녹화 서버, Target port = 9000, Listen port = 예: 12321
+2. 버튼 Press action: *Send message with integer* → path `/svcr/ch/1/rec`, value `1`  (정지 버튼은 `0`)
+3. 피드백: 트리거(Triggers)로 30초마다 `/svcr/subscribe` (int 12321) 를 보내도록 설정 → 버튼 feedback 은
+   `/svcr/ch/1/state` 값이 `REC` 이면 빨간색
+
+**HTTP (간단)**
+- Connections → *Generic: HTTP* → 버튼 action *GET* → `http://rec1:8100/api/v1/ctl/1/rec_toggle`
+
+## 6. ESP32 예제 (Arduino)
+
+### HTTP — 버튼 하나로 REC 토글 + tally LED
+
+```cpp
+#include <WiFi.h>
+#include <HTTPClient.h>
+const char* HOST = "http://192.168.0.10:8100";
+const int BTN = 0, LED = 2, CH = 1;
+
+void setup() { pinMode(BTN, INPUT_PULLUP); pinMode(LED, OUTPUT);
+  WiFi.begin("ssid", "pass"); while (WiFi.status() != WL_CONNECTED) delay(200); }
+
+String get(String path) { HTTPClient h; h.begin(String(HOST) + path); h.setTimeout(1500);
+  int c = h.GET(); String r = c > 0 ? h.getString() : ""; h.end(); return r; }
+
+void loop() {
+  static uint32_t t = 0; static bool last = HIGH;
+  bool b = digitalRead(BTN);
+  if (last == HIGH && b == LOW) get("/api/v1/ctl/" + String(CH) + "/rec_toggle");
+  last = b;
+  if (millis() - t > 500) { t = millis();                       // tally: "1=REC\n2=MON\n"
+    String s = get("/api/v1/tally");
+    digitalWrite(LED, s.indexOf(String(CH) + "=REC") >= 0); }
+  delay(10);
+}
+```
+
+### OSC — 연결 없이 UDP 패킷 하나 (CNMAT OSC 라이브러리)
+
+```cpp
+#include <WiFiUdp.h>
+#include <OSCMessage.h>
+WiFiUDP udp;
+void rec(int ch, int on) {
+  OSCMessage m(("/svcr/ch/" + String(ch) + "/rec").c_str()); m.add((int32_t)on);
+  udp.beginPacket("192.168.0.10", 9000); m.send(udp); udp.endPacket(); m.empty();
+}
+```
+
+## 7. Gang 제어
+
+Gang 페이지(`/gang`)가 있는 서버가 등록된 각 호스트에 `GET /api/v1/status` 를 1초마다 보냅니다(호스트마다 스레드 하나).
+명령은 호스트별로 `POST /api/v1/batch` 한 번씩, 모든 호스트에 동시에 보냅니다. 그래서 다른 제어 프로그램도 같은 API 로 gang 기능을 만들 수 있습니다.
+
+```bash
+# 두 호스트의 1,2번 채널 target path 일괄 변경
+for h in rec1 rec2; do
+  curl -s -XPOST http://$h:8100/api/v1/batch -H 'Content-Type: application/json' \
+       -d '{"channels":[1,2],"action":"set_target_path","value":"/mnt/nas/2026-11-26"}'
+done
+```

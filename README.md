@@ -1,0 +1,125 @@
+# SVCR 2.0 — 멀티스레드 다채널 DeckLink 녹화 서버
+
+`svcr2026` 를 처음부터 다시 만든 버전입니다. 1080i59.94 SDI 입력(DeckLink)을 채널마다 ffmpeg 하나로 녹화하고,
+WebRTC 프리뷰, dBFS 레벨미터, NAS 전송, 예약 녹화, 외부 제어(HTTP/OSC), 여러 호스트를 묶는 Gang 제어를 제공합니다.
+
+## 무엇이 바뀌었나 (svcr2026 대비)
+
+| | svcr2026 | SVCR 2.0 |
+|---|---|---|
+| 동시성 | asyncio 단일 이벤트 루프 | **채널마다 전용 감시 스레드** (+ ffmpeg 파이프 읽기 스레드 2개, 전송 스레드 1개) |
+| 장애 격리 | 한 채널의 블로킹이 루프 전체에 영향 | 한 채널이 멈추거나 죽어도 **그 스레드만** 영향. 죽은 스레드는 supervisor 가 다시 띄움 |
+| 채널 상태 | stream / rec+stream | **정지 / 입력확인(체크박스) / 녹화** |
+| 프리뷰 경로 | ffmpeg → RTSP push (MediaMTX 가 죽으면 녹화도 죽음) | ffmpeg → **UDP MPEG-TS → MediaMTX pull**. MediaMTX 가 재시작돼도 녹화는 계속됨 (실측 확인) |
+| 코덱 | XDCAM HD422 MXF | XDCAM50 MXF, XDCAM EX MP4, ProRes MOV(HQ/422/LT), ProRes MXF, MPEG-2 TS 25M(AC3 4ch ×2) |
+| 전송 | 바이너리 복사 / bmxtranswrap | 전송 방식을 끼워 넣는 구조. 바이너리 복사(MXF partition 재동기화)는 구현됨, bmxtranswrap 은 자리만 있음 |
+| 설정 | config.json 직접 수정 | **웹 설정 UI** (채널 추가/삭제/사용, DeckLink 선택, 코덱, 경로, 파일명 규칙, 세그먼트) |
+| 외부 제어 | 내부 API | **REST(OpenAPI) + 단순 GET 제어 + Tally + OSC** — Stream Deck/ESP32 용 |
+| sysinfo | CPU/RAM | CPU/GPU/RAM/NIC 막대+시간 그래프(겹쳐 그리기), 디스크 남은 공간과 **남은 녹화 시간 추산** |
+| Gang | 별도 앱 | 같은 서버의 `/gang` 페이지. 각 호스트 sysinfo 와 채널 상태 표시, 일괄 제어 |
+
+## 구조
+
+```
+svcr/
+  engine.py      채널 스레드 관리, supervisor(죽은 스레드 재생성), 제어 명령 처리
+  channel.py     채널 감시 스레드: 상태 머신 + 워치독 + 파일/전송 이벤트
+  proc.py        ffmpeg 프로세스 + stdout(progress)/stderr(log) 읽기 스레드, 정상 종료('q')
+  ffcmd.py       ffmpeg 명령 생성 (순수 함수, 테스트 대상)
+  codecs.py      코덱 프로파일 (확장자, 전송 허용 여부, 비트레이트)
+  transfer/      전송 방식 (base 인터페이스, copy 구현, bmx 자리만)
+  mediamtx.py    MediaMTX 경로 자동 등록 (API) / 연결 확인
+  sysinfo.py     시스템 상태 (CPU 를 적게 쓰도록: nvidia-smi 상주 프로세스 하나, 디스크는 경로마다 probe 스레드)
+  scheduler.py   예약 녹화 (1회/매주, 자정 넘김 지원, 자기가 시작한 녹화만 정지)
+  gang.py        다른 호스트 상태 수집(호스트마다 스레드) + 명령 동시 전송
+  osc.py         OSC UDP 서버 + 상태 push
+  api.py         FastAPI (동기 핸들러 → 스레드풀에서 실행, 명령은 큐에 넣기만 함)
+  web/           index(녹화) / settings(설정) / gang 페이지
+```
+
+채널 한 개의 동작:
+
+```
+            ┌─────────── channel thread (ch<N>) ───────────┐
+ HTTP/OSC ─▶│ command queue → intent(record/monitor/test/  │
+ scheduler  │   transfer) → reconcile → ffmpeg start/stop   │
+ gang       │ watchdog: progress timeout, file growth,     │
+            │   error burst, disk full → 재시작/정지        │
+            └──────┬─────────────────────────┬─────────────┘
+                   │ Popen                   │ segment opened/closed
+             ffmpeg (1 process)        transfer thread (copy)
+             ├─ 녹화 파일 (codec)              rec_path → target_path
+             └─ UDP MPEG-TS ×5 ──▶ MediaMTX ──▶ WebRTC(WHEP) → 브라우저 (프리뷰 + 8ch 미터)
+```
+
+## 설치 / 실행
+
+```bash
+cd svcr2026_allnew
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+cp config.example.json config.json     # 또는 빈 상태로 시작해서 웹 설정 화면에서 채널 추가
+.venv/bin/python -m svcr -c config.json
+# → http://<host>:8100   (설정: /settings, Gang: /gang, API 문서: /docs)
+```
+
+필요한 것: Linux, Python 3.10+, DeckLink 지원 ffmpeg, [MediaMTX](https://github.com/bluenviron/mediamtx) (API 사용 `api: true` 권장),
+(선택) NVIDIA GPU(프리뷰 NVENC).
+
+MediaMTX API 를 쓸 수 없으면 `GET /api/v1/mediamtx/yaml` 결과를 mediamtx.yml 의 `paths:` 에 넣으면 됩니다.
+
+서비스 등록: `svcr.service` 참고 (`KillSignal=SIGINT` → 모든 채널 파일을 정상 마무리한 뒤 종료).
+
+## 채널 상태와 제어
+
+- **입력확인 체크박스**: 녹화하지 않을 때도 ffmpeg 을 띄워 프리뷰와 레벨미터를 보여줍니다. 녹화 중에는 항상 보입니다.
+- **REC**: 녹화 시작. 입력확인 중이었다면 ffmpeg 을 녹화 모드로 다시 시작합니다(DeckLink 는 한 프로세스만 열 수 있으므로 1~2초 끊김).
+- **STOP**: 녹화를 정지합니다. 입력확인이 켜져 있으면 입력확인 상태로 돌아갑니다.
+- **TEST**: DeckLink 대신 테스트 신호를 씁니다(컬러바 + 1 kHz, 1080i59.94 TFF, 8ch).
+- **전송**: 녹화하면서 target_path 로 복사합니다. MOV/MP4 코덱은 전송할 수 없습니다.
+- 서버를 재시작해도 각 채널의 녹화/입력확인/TEST/전송 상태가 `state.json` 에서 그대로 복구됩니다.
+
+자동 복구: ffmpeg 종료, progress 끊김, 파일 크기 정체, 에러 폭주 → 3초 대기 후 재시작. 계속 실패하면 대기 시간이 최대 30초까지 늘어납니다.
+rec_path 여유 공간이 `min_free_gb` 아래로 떨어지면 녹화를 정지하고 ERROR 상태로 표시합니다(재시작하지 않음).
+
+## 코덱
+
+| 코덱 | 컨테이너 | 비디오 | 오디오 | 전송 |
+|---|---|---|---|---|
+| XDCAM HD422 50 | MXF (OP1a) | MPEG-2 4:2:2 50 Mbps CBR, GOP 15, interlaced | PCM 24bit ×8 mono | O |
+| XDCAM EX 35 | MP4 | MPEG-2 4:2:0 35 Mbps, interlaced | PCM 16bit ×8 mono | X |
+| ProRes 422 HQ/422/LT | MOV | prores_ks, 10bit 4:2:2, interlaced | PCM 24bit ×8 mono | X |
+| ProRes 422 HQ/422/LT | MXF | prores_ks | PCM 24bit ×8 mono | O |
+| MPEG-2 TS 25M | TS (muxrate 30M) | MPEG-2 4:2:0 25 Mbps CBR | **AC3 4ch ×2 스트림 = 8ch** | O |
+
+파일명 규칙(설정 → 녹화/파일명): `{prefix}{tag}{name}_{date}_{time}` (토큰: `{prefix} {tag} {name} {id} {host} {codec} {date} {time}`).
+세그먼트 녹화를 켜면 `{date}/{time}` 은 세그먼트마다 새 시각으로 바뀝니다.
+
+알려진 제약: ffmpeg muxer 특성상 MOV/MP4 의 필드 순서 메타데이터가 `tb` 로, ProRes-MXF 는 `progressive` 로 표시됩니다(비트스트림 자체는 TFF interlaced).
+
+## 전송 (transfer)
+
+- 전송 방식은 `config.recording.transfer_method` 로 전역 선택합니다. 지금은 `copy` 만 동작합니다.
+- `copy`: 녹화 중인 파일을 따라가며 복사하고, 세그먼트가 닫히면 muxer 가 다시 쓴 영역을 다시 복사합니다.
+  다시 복사하는 영역은 파일 앞 8 MiB, 그리고 MXF 인 경우 RIP 에 적힌 모든 partition pack 입니다. 마지막으로 크기를 확인합니다.
+  MXF/TS 모두 원본과 바이트 단위로 같은 것을 확인했습니다(테스트 포함).
+- `bmx` (bmxtranswrap): `svcr/transfer/bmx.py` 에 인터페이스와 구현 메모만 있습니다. `available = True` 로 구현하면 설정 화면에서 고를 수 있습니다.
+
+## 외부 제어
+
+[docs/CONTROL_API.md](docs/CONTROL_API.md) — HTTP REST / 단순 GET 제어 / Tally / OSC, Stream Deck(Companion) 및 ESP32 예제.
+
+```bash
+curl http://rec1:8100/api/v1/ctl/1/rec_start
+curl http://rec1:8100/api/v1/tally          # 1=REC 2=MON ...
+```
+
+## 테스트
+
+```bash
+.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/python -m pytest -q
+```
+
+통합 테스트는 실제 ffmpeg 을 TEST 신호로 실행합니다(DeckLink/MediaMTX 필요 없음).
+세그먼트 녹화, 전송 바이트 일치, 채널 간 장애 격리, 죽은 채널 스레드 재생성을 확인합니다.

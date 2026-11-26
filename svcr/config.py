@@ -1,0 +1,269 @@
+"""Configuration and persistent runtime state.
+
+config.json  - operator-editable settings (Settings UI writes it through ConfigStore)
+state.json   - runtime intent per channel (record/monitor/test/transfer) so a server
+               restart resumes what was running.
+
+Both files are written atomically (tmp + os.replace) under a lock, so concurrent
+writers from different threads never interleave.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import logging
+import os
+import tempfile
+import threading
+from typing import Any, Callable, Dict, List, Optional
+
+from .codecs import CODECS, PRORES_PROFILES
+
+log = logging.getLogger("svcr.config")
+
+
+class ConfigError(ValueError):
+    pass
+
+
+DEFAULTS: Dict[str, Any] = {
+    "server": {"name": "SVCR", "host": "0.0.0.0", "port": 8100},
+    "mediamtx": {
+        "rtsp_url": "rtsp://127.0.0.1:8554",
+        "api_url": "http://127.0.0.1:9997",
+        "whep_port": 8889,
+        "path_prefix": "svcr_",
+        "udp_host": "127.0.0.1",
+        "udp_base_port": 25000,
+    },
+    "preview": {"enabled": True, "prefer_nvenc": True, "nvenc_max_sessions": 3, "height": 360},
+    "recording": {
+        "filename_template": "{prefix}{tag}{name}_{date}_{time}",
+        "min_free_gb": 20,
+        "transfer_method": "copy",
+        "graceful_stop_sec": 20,
+    },
+    "watchdog": {
+        "progress_timeout_sec": 8,
+        "stagnation_timeout_sec": 10,
+        "restart_hold_sec": 3,
+        "max_backoff_sec": 30,
+    },
+    "control": {"batch_stagger_ms": 300, "osc_enabled": True, "osc_port": 9000},
+    "sysinfo": {"interval_sec": 1.0, "history_sec": 600, "disk_interval_sec": 5},
+    "gang": {"hosts": []},
+    "channels": [],
+}
+
+CHANNEL_DEFAULTS: Dict[str, Any] = {
+    "id": 0,
+    "name": "",
+    "enabled": True,
+    "device": "",
+    "format_code": "Hi59",
+    "input_extra": "",
+    "codec": "xdcam50",
+    "prores_profile": "hq",
+    "rec_path": "/tmp/svcr_rec",
+    "target_path": "",
+    "prefix": "",
+    "segment_enabled": True,
+    "segment_minutes": 60,
+    "preview_port": 0,
+}
+
+GANG_HOST_DEFAULTS = {"id": "", "label": "", "url": "", "channels": None}
+
+
+def _merge(defaults: dict, value: dict) -> dict:
+    out = copy.deepcopy(defaults)
+    for k, v in (value or {}).items():
+        if isinstance(out.get(k), dict) and isinstance(v, dict):
+            out[k] = _merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def normalize(raw: dict) -> dict:
+    """Fill defaults, coerce types and validate. Raises ConfigError with a readable message."""
+    cfg = _merge(DEFAULTS, raw or {})
+    cfg["channels"] = [_merge(CHANNEL_DEFAULTS, c) for c in (raw or {}).get("channels", [])]
+    cfg["gang"]["hosts"] = [_merge(GANG_HOST_DEFAULTS, h) for h in cfg["gang"].get("hosts", [])]
+
+    errors: List[str] = []
+    ids, devices = set(), {}
+    for idx, ch in enumerate(cfg["channels"]):
+        where = f"channels[{idx}]"
+        try:
+            ch["id"] = int(ch["id"])
+        except (TypeError, ValueError):
+            errors.append(f"{where}: id must be an integer")
+            continue
+        if ch["id"] <= 0:
+            errors.append(f"{where}: id must be > 0")
+        if ch["id"] in ids:
+            errors.append(f"{where}: duplicate channel id {ch['id']}")
+        ids.add(ch["id"])
+        ch["name"] = str(ch["name"] or f"CH{ch['id']}").strip()
+        ch["enabled"] = bool(ch["enabled"])
+        ch["segment_enabled"] = bool(ch["segment_enabled"])
+        if ch["codec"] not in CODECS:
+            errors.append(f"{where} ({ch['name']}): unknown codec '{ch['codec']}'")
+        if ch["prores_profile"] not in PRORES_PROFILES:
+            errors.append(f"{where} ({ch['name']}): prores_profile must be one of {list(PRORES_PROFILES)}")
+        try:
+            ch["segment_minutes"] = float(ch["segment_minutes"])
+            if ch["segment_minutes"] <= 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            errors.append(f"{where} ({ch['name']}): segment_minutes must be > 0")
+        if not str(ch["rec_path"]).startswith("/"):
+            errors.append(f"{where} ({ch['name']}): rec_path must be an absolute path")
+        if ch["target_path"] and not str(ch["target_path"]).startswith("/"):
+            errors.append(f"{where} ({ch['name']}): target_path must be an absolute path or empty")
+        if ch["enabled"] and ch["device"]:
+            other = devices.get(ch["device"])
+            if other is not None:
+                errors.append(f"{where} ({ch['name']}): DeckLink '{ch['device']}' already used by channel {other}")
+            devices[ch["device"]] = ch["id"]
+
+    # Assign stable preview UDP port blocks (5 ports each) to channels that have none.
+    base = int(cfg["mediamtx"]["udp_base_port"])
+    used = {c["preview_port"] for c in cfg["channels"] if c.get("preview_port")}
+    for ch in cfg["channels"]:
+        if not ch.get("preview_port"):
+            port = base
+            while port in used:
+                port += 10
+            ch["preview_port"] = port
+            used.add(port)
+    if len(used) != len(cfg["channels"]):
+        errors.append("preview_port collision between channels")
+
+    for idx, h in enumerate(cfg["gang"]["hosts"]):
+        if not str(h.get("url", "")).startswith("http"):
+            errors.append(f"gang.hosts[{idx}]: url must start with http:// or https://")
+        h["url"] = str(h["url"]).rstrip("/")
+        h["id"] = h.get("id") or h["url"]
+
+    if errors:
+        raise ConfigError("; ".join(errors))
+    return cfg
+
+
+def atomic_write_json(path: str, data: Any) -> None:
+    d = os.path.dirname(os.path.abspath(path))
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".tmp_", dir=d)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+class ConfigStore:
+    def __init__(self, path: str):
+        self.path = path
+        self._lock = threading.RLock()
+        self._cfg: dict = {}
+        self.version = 0
+        self._listeners: List[Callable[[dict], None]] = []
+
+    def load(self) -> dict:
+        with self._lock:
+            raw = {}
+            if os.path.exists(self.path):
+                with open(self.path, encoding="utf-8") as f:
+                    raw = json.load(f)
+            else:
+                log.warning("config %s not found, starting with defaults", self.path)
+            self._cfg = normalize(raw)
+            self.version += 1
+            return copy.deepcopy(self._cfg)
+
+    def get(self) -> dict:
+        with self._lock:
+            return copy.deepcopy(self._cfg)
+
+    def section(self, name: str) -> dict:
+        with self._lock:
+            return copy.deepcopy(self._cfg.get(name, {}))
+
+    def channel(self, ch_id: int) -> Optional[dict]:
+        with self._lock:
+            for ch in self._cfg["channels"]:
+                if ch["id"] == ch_id:
+                    return copy.deepcopy(ch)
+        return None
+
+    def on_change(self, fn: Callable[[dict], None]) -> None:
+        self._listeners.append(fn)
+
+    def replace(self, new_raw: dict) -> dict:
+        with self._lock:
+            cfg = normalize(new_raw)
+            atomic_write_json(self.path, cfg)
+            self._cfg = cfg
+            self.version += 1
+            snapshot = copy.deepcopy(cfg)
+        for fn in self._listeners:
+            try:
+                fn(snapshot)
+            except Exception:
+                log.exception("config listener failed")
+        return snapshot
+
+    def update(self, mutate: Callable[[dict], None]) -> dict:
+        """Read-modify-write under the lock (no lost updates between threads)."""
+        with self._lock:
+            cfg = copy.deepcopy(self._cfg)
+            mutate(cfg)
+            return self.replace(cfg)
+
+
+class StateStore:
+    """Per-channel runtime intent persisted across restarts."""
+
+    FIELDS = {"record": False, "monitor": False, "test": False, "transfer": False, "tag": "",
+              "session_tag": ""}
+
+    def __init__(self, path: str):
+        self.path = path
+        self._lock = threading.Lock()
+        self._data: Dict[str, dict] = {}
+        if os.path.exists(path):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    self._data = json.load(f)
+            except Exception:
+                log.exception("state file unreadable, ignoring: %s", path)
+
+    def get(self, ch_id: int) -> dict:
+        with self._lock:
+            return {**self.FIELDS, **self._data.get(str(ch_id), {})}
+
+    def set(self, ch_id: int, **fields) -> None:
+        with self._lock:
+            cur = {**self.FIELDS, **self._data.get(str(ch_id), {})}
+            new = {**cur, **{k: v for k, v in fields.items() if k in self.FIELDS}}
+            if new == cur and str(ch_id) in self._data:
+                return
+            self._data[str(ch_id)] = new
+            try:
+                atomic_write_json(self.path, self._data)
+            except Exception:
+                log.exception("failed to save state file")
+
+    def forget(self, ch_id: int) -> None:
+        with self._lock:
+            if self._data.pop(str(ch_id), None) is not None:
+                atomic_write_json(self.path, self._data)

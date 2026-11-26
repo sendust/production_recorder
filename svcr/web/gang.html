@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SVCR Gang Control</title>
+<link rel="icon" href="/favicon.ico">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="top">
+  <h1>Gang Control</h1>
+  <span class="clock" id="clock"></span>
+  <span class="grow"></span>
+  <button class="primary" id="addHost">+ 호스트 등록</button>
+  <nav><a href="/">녹화</a><a href="/settings">설정</a></nav>
+</header>
+<main>
+  <section class="panel">
+    <div class="hd">일괄 제어 <span class="muted" id="selCount"></span></div>
+    <div class="bd toolbar">
+      <button class="small" id="selAll">전체 선택</button>
+      <button class="small" id="selNone">선택 해제</button>
+      <span class="sep"></span>
+      <button class="rec" data-act="rec_start" data-confirm="선택한 채널 녹화를 시작할까요?">● 녹화 시작</button>
+      <button data-act="rec_stop" data-confirm="선택한 채널 녹화를 정지할까요?">■ 정지</button>
+      <span class="sep"></span>
+      <button data-act="monitor_on">입력확인 ON</button>
+      <button data-act="monitor_off">입력확인 OFF</button>
+      <span class="sep"></span>
+      <button data-act="transfer_on">전송 ON</button>
+      <button data-act="transfer_off">전송 OFF</button>
+      <span class="sep"></span>
+      <button data-act="test_on">TEST ON</button>
+      <button data-act="test_off">TEST OFF</button>
+      <span class="sep"></span>
+      <input type="text" id="targetPath" placeholder="target path (예: /mnt/nas/2026)" style="width:260px">
+      <button id="applyTarget">target path 일괄 변경</button>
+    </div>
+  </section>
+  <div id="result"></div>
+  <div class="hosts" id="hosts"></div>
+</main>
+<script src="/static/common.js"></script>
+<script src="/static/gang.js"></script>
+</body>
+</html>

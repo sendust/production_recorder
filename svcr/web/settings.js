@@ -1,0 +1,195 @@
+"use strict";
+// Settings editor: edits a copy of config.json and PUTs the whole document on save.
+
+let CFG = null, META = null, DEVICES = [], LIVE = {}, DIRTY = false;
+
+const setDirty = v => { DIRTY = v; document.getElementById("dirty").style.display = v ? "" : "none"; };
+window.addEventListener("beforeunload", e => { if (DIRTY) { e.preventDefault(); e.returnValue = ""; } });
+
+// generic bound inputs ------------------------------------------------------
+function bind(obj, key, type, opts = {}) {
+  let input;
+  if (type === "bool") {
+    input = el("input", { type: "checkbox" });
+    input.checked = !!obj[key];
+    input.addEventListener("change", () => { obj[key] = input.checked; setDirty(true); opts.onchange && opts.onchange(); });
+    return input;
+  }
+  if (type === "select") {
+    input = el("select", {}, ...opts.options.map(o => el("option", { value: o.value }, o.label)));
+    input.value = obj[key] ?? "";
+  } else {
+    input = el("input", { type: type === "number" ? "number" : "text", step: opts.step || "any" });
+    input.value = obj[key] ?? "";
+  }
+  input.addEventListener("input", () => {
+    obj[key] = type === "number" ? (input.value === "" ? "" : Number(input.value)) : input.value;
+    setDirty(true); opts.onchange && opts.onchange();
+  });
+  if (opts.placeholder) input.placeholder = opts.placeholder;
+  return input;
+}
+
+function field(label, input, help) {
+  return el("label", { class: "f" }, label, input, help ? el("span", { class: "h" }, help) : null);
+}
+
+function pathInput(obj, key, onchange) {
+  const inp = bind(obj, key, "text", { onchange });
+  return el("div", { class: "pathin" }, inp, el("button", { class: "small", type: "button", onclick: e => {
+    e.preventDefault();
+    pickDir(obj[key] || "/", p => { obj[key] = p; inp.value = p; setDirty(true); onchange && onchange(); });
+  } }, "찾기"));
+}
+
+// filename preview (mirrors svcr/ffcmd.py render_basename) -----------------
+function exampleName(ch) {
+  const t = CFG.recording.filename_template || "";
+  const now = new Date(), p2 = n => String(n).padStart(2, "0");
+  const codec = META.codecs.find(c => c.id === ch.codec);
+  const v = { prefix: ch.prefix ? ch.prefix + "_" : "", tag: "", name: ch.name, id: ch.id, host: CFG.server.name,
+    codec: ch.codec, date: `${now.getFullYear()}${p2(now.getMonth() + 1)}${p2(now.getDate())}`,
+    time: `${p2(now.getHours())}${p2(now.getMinutes())}${p2(now.getSeconds())}` };
+  let out = t;
+  for (const [k, val] of Object.entries(v)) out = out.split(`{${k}}`).join(val);
+  return `${out}.${codec ? codec.ext : "?"}`;
+}
+
+// channels --------------------------------------------------------------------
+function channelEditor(ch) {
+  const live = LIVE[ch.id];
+  const recording = live && live.record;
+  const box = el("div", { class: "chan-ed" + (ch.enabled ? "" : " disabled") });
+  const example = el("span", { class: "mono muted" });
+  const codecInfo = () => META.codecs.find(c => c.id === ch.codec) || {};
+  const proresRow = el("span");
+  const xferNote = el("span", { class: "h" });
+  const refresh = () => {
+    example.textContent = exampleName(ch);
+    proresRow.style.display = codecInfo().prores ? "" : "none";
+    xferNote.textContent = codecInfo().transfer_allowed ? "녹화 완료/진행 중 파일을 이 경로로 전송" : "이 코덱(MOV/MP4)은 전송 비활성";
+    box.classList.toggle("disabled", !ch.enabled);
+  };
+
+  const devOptions = [{ value: "", label: "(선택 안 함)" }, ...DEVICES.map(d => ({ value: d.name, label: d.name }))];
+  if (ch.device && !DEVICES.find(d => d.name === ch.device)) devOptions.push({ value: ch.device, label: `${ch.device} (미검출)` });
+  const usedBy = name => CFG.channels.filter(c => c !== ch && c.enabled && c.device === name).map(c => c.name);
+
+  const devSel = bind(ch, "device", "select", { options: devOptions, onchange: () => {
+    const u = usedBy(ch.device);
+    if (ch.device && u.length) toast(`${ch.device} 는 이미 ${u.join(", ")} 에서 사용 중`, true);
+  } });
+
+  box.append(
+    el("div", { class: "hd" },
+      el("b", { class: "mono" }, `#${ch.id}`),
+      bind(ch, "name", "text", { onchange: refresh }),
+      el("label", { class: "chk" }, bind(ch, "enabled", "bool", { onchange: refresh }), "사용"),
+      recording ? el("span", { class: "pill bad" }, "녹화 중 — 변경은 다음 녹화부터") : null,
+      el("span", { class: "grow" }),
+      el("button", { class: "small danger", onclick: () => {
+        if (recording) return toast("녹화 중인 채널은 삭제할 수 없습니다", true);
+        if (!confirm(`채널 ${ch.name} 을(를) 삭제할까요?`)) return;
+        CFG.channels.splice(CFG.channels.indexOf(ch), 1); setDirty(true); renderChannels();
+      } }, "삭제")),
+    el("div", { class: "bd form" },
+      field("DeckLink 입력", devSel),
+      field("녹화 코덱", bind(ch, "codec", "select", {
+        options: META.codecs.map(c => ({ value: c.id, label: c.label })), onchange: refresh })),
+      (proresRow.append(field("ProRes 프로파일", bind(ch, "prores_profile", "select", {
+        options: [{ value: "hq", label: "HQ" }, { value: "normal", label: "422 (Normal)" }, { value: "lt", label: "LT" }] }))), proresRow),
+      field("녹화 경로 (rec_path)", pathInput(ch, "rec_path")),
+      field("전송 경로 (target_path)", pathInput(ch, "target_path"), xferNote),
+      field("파일명 prefix", bind(ch, "prefix", "text", { onchange: refresh, placeholder: "예: SBS" }), "{prefix} 위치에 'prefix_' 로 들어감"),
+      field("세그먼트 녹화", el("label", { class: "chk" }, bind(ch, "segment_enabled", "bool"), "파일 나누기 사용")),
+      field("세그먼트 주기 (분)", bind(ch, "segment_minutes", "number", { step: "1" })),
+      field("입력 포맷 (format_code)", bind(ch, "format_code", "text"), "1080i59.94 = Hi59"),
+      field("추가 입력 옵션", bind(ch, "input_extra", "text", { placeholder: "예: -raw_format yuv422p10" }), "고급: ffmpeg decklink 입력 옵션"),
+      field("파일명 예시", example)));
+  refresh();
+  return box;
+}
+
+function renderChannels() {
+  const root = document.getElementById("channels");
+  root.innerHTML = "";
+  for (const ch of CFG.channels) root.append(channelEditor(ch));
+  if (!CFG.channels.length) root.append(el("div", { class: "muted" }, "채널이 없습니다."));
+}
+
+function addChannel() {
+  const id = Math.max(0, ...CFG.channels.map(c => c.id)) + 1;
+  const last = CFG.channels[CFG.channels.length - 1] || {};
+  const used = new Set(CFG.channels.map(c => c.device));
+  const free = DEVICES.find(d => !used.has(d.name));
+  CFG.channels.push({ id, name: `CH${id}`, enabled: true, device: free ? free.name : "",
+    format_code: "Hi59", input_extra: "", codec: last.codec || "xdcam50", prores_profile: "hq",
+    rec_path: last.rec_path || "/mnt/rec", target_path: last.target_path || "", prefix: "",
+    segment_enabled: true, segment_minutes: 60 });
+  setDirty(true); renderChannels();
+}
+
+// global sections --------------------------------------------------------------
+function renderGlobal() {
+  const r = CFG.recording, p = CFG.preview, m = CFG.mediamtx, c = CFG.control, w = CFG.watchdog, s = CFG.server;
+  const tmplHelp = `토큰: ${META.filename_tokens.join(" ")} — {date}/{time} 은 세그먼트마다 갱신`;
+  document.getElementById("fRecording").replaceChildren(
+    field("파일명 규칙", bind(r, "filename_template", "text", { onchange: renderChannels }), tmplHelp),
+    field("최소 여유 공간 (GB)", bind(r, "min_free_gb", "number"), "이하로 떨어지면 녹화 자동 정지 / 전송 시작 안 함"),
+    field("전송 방식", bind(r, "transfer_method", "select", {
+      options: META.transfer_methods.map(t => ({ value: t.method, label: `${t.method}${t.available ? "" : " (미구현)"} — ${t.description}` })) })),
+    field("정지 대기 (초)", bind(r, "graceful_stop_sec", "number"), "녹화 정지 시 파일 마무리 대기 시간"));
+  document.getElementById("fPreview").replaceChildren(
+    field("프리뷰 사용", el("label", { class: "chk" }, bind(p, "enabled", "bool"), "WebRTC 프리뷰 / 레벨미터")),
+    field("NVENC 우선", el("label", { class: "chk" }, bind(p, "prefer_nvenc", "bool"), "GPU 인코딩 (없으면 libx264)")),
+    field("NVENC 최대 세션", bind(p, "nvenc_max_sessions", "number"), "GeForce 는 보통 3~8"),
+    field("프리뷰 높이 (px)", bind(p, "height", "number")),
+    field("MediaMTX RTSP", bind(m, "rtsp_url", "text"), "접속 확인용"),
+    field("MediaMTX API", bind(m, "api_url", "text"), "경로 자동 등록 (비우면 수동: /api/v1/mediamtx/yaml)"),
+    field("WHEP 포트", bind(m, "whep_port", "number")),
+    field("경로 prefix", bind(m, "path_prefix", "text")),
+    field("UDP 시작 포트", bind(m, "udp_base_port", "number"), "채널당 5개 포트 사용"));
+  document.getElementById("fControl").replaceChildren(
+    field("호스트 이름", bind(s, "name", "text")),
+    field("HTTP 포트", bind(s, "port", "number"), "변경 시 서버 재시작 필요"),
+    field("OSC 사용", el("label", { class: "chk" }, bind(c, "osc_enabled", "bool"), "UDP OSC 제어")),
+    field("OSC 포트", bind(c, "osc_port", "number")),
+    field("일괄 시작 간격 (ms)", bind(c, "batch_stagger_ms", "number"), "REC ALL 시 DeckLink 초기화 부하 분산"),
+    field("progress timeout (초)", bind(w, "progress_timeout_sec", "number")),
+    field("파일 정체 timeout (초)", bind(w, "stagnation_timeout_sec", "number")),
+    field("재시작 대기 (초)", bind(w, "restart_hold_sec", "number")),
+    field("최대 재시작 간격 (초)", bind(w, "max_backoff_sec", "number")));
+}
+
+// load / save -------------------------------------------------------------------
+async function load() {
+  [CFG, META] = await Promise.all([api("GET", "/api/v1/config"), api("GET", "/api/v1/meta")]);
+  try { DEVICES = await api("GET", "/api/v1/devices/decklink"); } catch { DEVICES = []; }
+  try { for (const s of await api("GET", "/api/v1/channels")) LIVE[s.id] = s; } catch { /* ignore */ }
+  document.getElementById("hostname").textContent = CFG.server.name;
+  document.getElementById("errors").innerHTML = "";
+  renderChannels(); renderGlobal(); setDirty(false);
+}
+
+async function save() {
+  const errBox = document.getElementById("errors");
+  errBox.innerHTML = "";
+  try {
+    CFG = await api("PUT", "/api/v1/config", CFG);
+    setDirty(false);
+    toast("저장되었습니다. 녹화 중이 아닌 채널에는 즉시 적용됩니다.");
+    await load();
+  } catch (e) {
+    errBox.append(el("div", { class: "err-box" }, e.message.split("; ").join("\n")));
+    window.scrollTo(0, 0);
+  }
+}
+
+document.getElementById("save").onclick = save;
+document.getElementById("revert").onclick = () => { if (!DIRTY || confirm("변경 내용을 버릴까요?")) load(); };
+document.getElementById("addCh").onclick = addChannel;
+document.getElementById("refreshDev").onclick = async () => {
+  try { DEVICES = await api("GET", "/api/v1/devices/decklink?refresh=true"); renderChannels(); toast(`DeckLink ${DEVICES.length}개 검출`); }
+  catch (e) { toast(e.message, true); }
+};
+load().catch(e => toast(e.message, true));

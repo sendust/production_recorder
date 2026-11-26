@@ -1,0 +1,86 @@
+"""Recording codec profiles for a 1080i59.94 source.
+
+Each profile owns: container/extension, whether file transfer is allowed,
+video encoder args, audio layout and a nominal bitrate (used for the
+"recordable time remaining" estimate).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Dict, List
+
+PRORES_PROFILES: Dict[str, int] = {"lt": 1, "normal": 2, "hq": 3}
+# Apple ProRes white paper, 1920x1080 29.97i (Mbps)
+PRORES_MBPS = {"lt": 102.0, "normal": 147.0, "hq": 220.0}
+
+_MPEG2_INTERLACED = [
+    "-flags", "+ildct+ilme", "-alternate_scan", "1", "-intra_vlc", "1",
+    "-non_linear_quant", "1", "-qmin", "1", "-qmax", "12", "-dc", "10",
+    "-sc_threshold", "1000000000", "-g", "15", "-bf", "2",
+]
+
+
+@dataclass(frozen=True)
+class CodecProfile:
+    id: str
+    label: str
+    ext: str
+    muxer: str
+    transfer_allowed: bool
+    video_args: List[str]
+    audio: str              # "mono8_pcm24" | "mono8_pcm16" | "ac3_quad2"
+    timecode: bool
+    nominal_mbps: float
+    extra_out_args: List[str] = field(default_factory=list)
+
+
+def _prores_args(profile: str) -> List[str]:
+    return ["-c:v", "prores_ks", "-profile:v", str(PRORES_PROFILES[profile]), "-vendor", "apl0",
+            "-pix_fmt", "yuv422p10le", "-flags", "+ildct+ilme"]
+
+
+CODECS: Dict[str, Dict] = {
+    "xdcam50": {"label": "XDCAM HD422 50 (MXF)", "ext": "mxf", "transfer": True},
+    "xdcamex": {"label": "XDCAM EX 35 (MP4)", "ext": "mp4", "transfer": False},
+    "prores_mov": {"label": "ProRes 422 (MOV)", "ext": "mov", "transfer": False},
+    "prores_mxf": {"label": "ProRes 422 (MXF)", "ext": "mxf", "transfer": True},
+    "mpeg2ts": {"label": "MPEG-2 TS 25M (TS, 2xAC3 4ch)", "ext": "ts", "transfer": True},
+}
+
+
+def get_profile(codec: str, prores_profile: str = "hq") -> CodecProfile:
+    pcm24 = 8 * 48000 * 24 / 1e6
+    pcm16 = 8 * 48000 * 16 / 1e6
+    if codec == "xdcam50":
+        return CodecProfile(
+            "xdcam50", CODECS[codec]["label"], "mxf", "mxf", True,
+            ["-c:v", "mpeg2video", "-pix_fmt", "yuv422p", "-profile:v", "0", "-level:v", "2",
+             "-b:v", "50M", "-minrate", "50M", "-maxrate", "50M",
+             "-bufsize", "36408333", "-rc_init_occupancy", "36408333"] + _MPEG2_INTERLACED,
+            "mono8_pcm24", True, 50 + pcm24)
+    if codec == "xdcamex":
+        return CodecProfile(
+            "xdcamex", CODECS[codec]["label"], "mp4", "mp4", False,
+            ["-c:v", "mpeg2video", "-pix_fmt", "yuv420p", "-profile:v", "4", "-level:v", "4",
+             "-b:v", "35M", "-maxrate", "35M", "-bufsize", "9781248"] + _MPEG2_INTERLACED,
+            "mono8_pcm16", True, 35 + pcm16)
+    if codec in ("prores_mov", "prores_mxf"):
+        p = prores_profile if prores_profile in PRORES_PROFILES else "hq"
+        mxf = codec == "prores_mxf"
+        return CodecProfile(
+            codec, f"{CODECS[codec]['label']} {p.upper()}", "mxf" if mxf else "mov",
+            "mxf" if mxf else "mov", mxf, _prores_args(p), "mono8_pcm24", True,
+            PRORES_MBPS[p] + pcm24)
+    if codec == "mpeg2ts":
+        return CodecProfile(
+            "mpeg2ts", CODECS[codec]["label"], "ts", "mpegts", True,
+            ["-c:v", "mpeg2video", "-pix_fmt", "yuv420p", "-profile:v", "4", "-level:v", "4",
+             "-b:v", "25M", "-minrate", "25M", "-maxrate", "25M", "-bufsize", "9781248"]
+            + _MPEG2_INTERLACED,
+            "ac3_quad2", False, 30.0, extra_out_args=["-muxrate", "30M"])
+    raise ValueError(f"unknown codec {codec}")
+
+
+def codec_catalog() -> List[dict]:
+    return [{"id": k, "label": v["label"], "ext": v["ext"], "transfer_allowed": v["transfer"],
+             "prores": k.startswith("prores")} for k, v in CODECS.items()]

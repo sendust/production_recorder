@@ -1,0 +1,275 @@
+"""HTTP API (FastAPI). All handlers are plain `def` → executed in the worker thread
+pool; they only read snapshots or enqueue commands, never touch ffmpeg directly.
+
+OpenAPI document: /openapi.json   interactive docs: /docs
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+from typing import Any, List, Optional, Union
+
+from fastapi import Body, FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import transfer as transfer_mod
+from .codecs import PRORES_PROFILES, codec_catalog
+from .config import ConfigError
+from .devices import list_decklink
+from .engine import ALL_ACTIONS, VERSION
+from .mediamtx import yaml_snippet
+from .osc import short_state
+
+WEB = os.path.join(os.path.dirname(__file__), "web")
+
+
+class ActionBody(BaseModel):
+    value: Any = None
+
+
+class BatchBody(BaseModel):
+    channels: Union[List[int], str] = "all"
+    action: str
+    value: Any = None
+    source: Optional[str] = None
+
+
+class GangCommand(BaseModel):
+    targets: List[dict]
+    action: str
+    value: Any = None
+
+
+def create_app(engine) -> FastAPI:
+    app = FastAPI(title="SVCR multichannel recorder", version=VERSION,
+                  description="Control API. Actions: " + ", ".join(ALL_ACTIONS))
+    app.mount("/static", StaticFiles(directory=WEB), name="static")
+
+    @app.on_event("startup")
+    def _threads():
+        import anyio.to_thread
+        anyio.to_thread.current_default_thread_limiter().total_tokens = 200
+
+    # ------------------------------------------------------------------ pages
+    def page(name):
+        return FileResponse(os.path.join(WEB, name), headers={"Cache-Control": "no-cache"})
+
+    @app.get("/", include_in_schema=False)
+    def index():
+        return page("index.html")
+
+    @app.get("/settings", include_in_schema=False)
+    def settings_page():
+        return page("settings.html")
+
+    @app.get("/gang", include_in_schema=False)
+    def gang_page():
+        return page("gang.html")
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon():
+        return FileResponse(os.path.join(WEB, "favicon.ico"))
+
+    # ------------------------------------------------------------------ status
+    @app.get("/api/v1/info", tags=["status"])
+    def info():
+        return engine.info()
+
+    @app.get("/api/v1/status", tags=["status"])
+    def status():
+        """Compact status of host + all channels (used by gang controllers)."""
+        return engine.status_compact()
+
+    @app.get("/api/v1/channels", tags=["status"])
+    def channels():
+        return engine.channels_snapshot()
+
+    @app.get("/api/v1/channels/{ch_id}", tags=["status"])
+    def channel(ch_id: int):
+        ch = engine.channel(ch_id)
+        if not ch:
+            raise HTTPException(404, "no such channel")
+        return ch.snapshot()
+
+    @app.get("/api/v1/channels/{ch_id}/ffmpeg-log", tags=["status"])
+    def ffmpeg_log(ch_id: int, lines: int = 200):
+        ch = engine.channel(ch_id)
+        if not ch:
+            raise HTTPException(404, "no such channel")
+        return {"lines": ch.ffmpeg_tail(lines), "cmd": " ".join(ch.proc.cmd) if ch.proc else ""}
+
+    @app.get("/api/v1/tally", tags=["status"])
+    def tally(format: str = Query("text", pattern="^(text|json)$")):
+        """Minimal per-channel state for tally lights / MCUs. text: `1=REC` per line."""
+        snaps = engine.channels_snapshot()
+        if format == "json":
+            return {str(s["id"]): short_state(s) for s in snaps}
+        return PlainTextResponse("".join(f"{s['id']}={short_state(s)}\n" for s in snaps))
+
+    @app.get("/api/v1/logs", tags=["status"])
+    def logs(since: int = 0):
+        return engine.hub.logs_since(since)
+
+    @app.get("/api/v1/sysinfo", tags=["status"])
+    def sysinfo():
+        return engine.sysinfo.latest
+
+    @app.get("/api/v1/sysinfo/history", tags=["status"])
+    def sysinfo_history():
+        return list(engine.sysinfo.history)
+
+    # ------------------------------------------------------------------ control
+    def _check_action(action: str):
+        if action not in ALL_ACTIONS:
+            raise HTTPException(400, f"unknown action '{action}'. valid: {ALL_ACTIONS}")
+
+    @app.post("/api/v1/channels/{ch_id}/{action}", tags=["control"])
+    def channel_action(ch_id: int, action: str, body: Optional[ActionBody] = Body(None)):
+        _check_action(action)
+        r = engine.command(ch_id, action, body.value if body else None, source="http")
+        if not r.get("ok"):
+            raise HTTPException(409 if "no such" not in r.get("error", "") else 404, r.get("error"))
+        return r
+
+    @app.api_route("/api/v1/ctl/{target}/{action}", methods=["GET", "POST"], tags=["control"])
+    def simple_control(target: str, action: str, request: Request, value: Optional[str] = None):
+        """Single-line control for Stream Deck (Companion "HTTP GET"), ESP32, curl.
+        target = channel id or `all`. Replies `OK <action> <ids>` / `ERR <message>` as text/plain."""
+        if action not in ALL_ACTIONS:
+            return PlainTextResponse(f"ERR unknown action {action}\n", status_code=400)
+        ids = "all" if target == "all" else [t for t in target.split(",") if t]
+        src = f"http:{request.client.host if request.client else ''}"
+        res = engine.batch(ids, action, value, source=src)
+        bad = [r for r in res if not r.get("ok")]
+        if not res or bad:
+            msg = bad[0].get("error") if bad else "no matching channel"
+            return PlainTextResponse(f"ERR {msg}\n", status_code=409)
+        return PlainTextResponse(f"OK {action} {target}\n")
+
+    @app.post("/api/v1/batch", tags=["control"])
+    def batch(body: BatchBody):
+        _check_action(body.action)
+        return {"results": engine.batch(body.channels, body.action, body.value,
+                                        source=body.source or "http")}
+
+    # ------------------------------------------------------------------ config
+    @app.get("/api/v1/config", tags=["config"])
+    def get_config():
+        return engine.config.get()
+
+    @app.put("/api/v1/config", tags=["config"])
+    def put_config(cfg: dict = Body(...)):
+        try:
+            return engine.config.replace(cfg)
+        except ConfigError as e:
+            raise HTTPException(400, str(e))
+
+    @app.get("/api/v1/meta", tags=["config"])
+    def meta():
+        return {"codecs": codec_catalog(), "prores_profiles": list(PRORES_PROFILES),
+                "transfer_methods": transfer_mod.available_methods(), "actions": ALL_ACTIONS,
+                "filename_tokens": ["{prefix}", "{tag}", "{name}", "{id}", "{host}", "{codec}", "{date}", "{time}"]}
+
+    @app.get("/api/v1/devices/decklink", tags=["config"])
+    def decklink(refresh: bool = False):
+        return list_decklink(engine.ffmpeg, refresh)
+
+    @app.get("/api/v1/fs/browse", tags=["config"])
+    def browse(path: str = "/"):
+        path = os.path.abspath(path or "/")
+        try:
+            dirs = sorted(e.name for e in os.scandir(path) if e.is_dir(follow_symlinks=True)
+                          and not e.name.startswith("."))
+        except OSError as e:
+            raise HTTPException(400, str(e))
+        return {"path": path, "parent": os.path.dirname(path) if path != "/" else None, "dirs": dirs}
+
+    @app.get("/api/v1/mediamtx/yaml", tags=["config"])
+    def mediamtx_yaml():
+        """Static mediamtx.yml `paths:` block, for setups without the MediaMTX API."""
+        return PlainTextResponse(yaml_snippet(engine.config.get()))
+
+    # ------------------------------------------------------------------ schedules
+    @app.get("/api/v1/schedules", tags=["schedule"])
+    def schedules():
+        return engine.scheduler.list()
+
+    @app.post("/api/v1/schedules", tags=["schedule"])
+    def add_schedule(entry: dict = Body(...)):
+        try:
+            return engine.scheduler.upsert(entry)
+        except (ValueError, KeyError, TypeError) as e:
+            raise HTTPException(400, f"invalid schedule: {e}")
+
+    @app.put("/api/v1/schedules/{sid}", tags=["schedule"])
+    def put_schedule(sid: str, entry: dict = Body(...)):
+        entry["id"] = sid
+        return add_schedule(entry)
+
+    @app.delete("/api/v1/schedules/{sid}", tags=["schedule"])
+    def del_schedule(sid: str):
+        if not engine.scheduler.delete(sid):
+            raise HTTPException(404, "no such schedule")
+        return {"ok": True}
+
+    # ------------------------------------------------------------------ gang
+    @app.get("/api/v1/gang", tags=["gang"])
+    def gang_state():
+        return {"hosts": engine.gang.state(), "config": engine.config.section("gang")}
+
+    @app.put("/api/v1/gang/hosts", tags=["gang"])
+    def gang_hosts(hosts: List[dict] = Body(...)):
+        def mutate(cfg):
+            cfg["gang"]["hosts"] = hosts
+        try:
+            engine.config.update(mutate)
+        except ConfigError as e:
+            raise HTTPException(400, str(e))
+        return engine.config.section("gang")
+
+    @app.post("/api/v1/gang/command", tags=["gang"])
+    def gang_command(body: GangCommand):
+        _check_action(body.action)
+        return {"results": engine.gang.command(body.targets, body.action, body.value)}
+
+    @app.get("/api/v1/gang/probe", tags=["gang"])
+    def gang_probe(url: str):
+        try:
+            return engine.gang.probe(url)
+        except Exception as e:
+            raise HTTPException(502, f"cannot reach {url}: {e}")
+
+    # ------------------------------------------------------------------ events (SSE)
+    @app.get("/api/v1/events", tags=["status"])
+    def events(topics: str = "channels,sysinfo,log,schedules", log_since: int = -1):
+        """Server-Sent Events. Topics: channels, sysinfo, log, schedules, gang."""
+        wanted = [t for t in topics.split(",") if t]
+        hub = engine.hub
+
+        def gen():
+            seen: dict = {}
+            last_log = hub.last_log_id - 100 if log_since < 0 else log_since
+            yield "retry: 2000\n\n"
+            # seen starts empty, so the first wait() returns the latest value of every topic
+            last_ping = time.monotonic()
+            while True:
+                changes = hub.wait(seen, wanted, 5.0)
+                for t, data in changes:
+                    if t == "log":
+                        entries = hub.logs_since(last_log)
+                        if entries:
+                            last_log = entries[-1]["id"]
+                            yield f"event: log\ndata: {json.dumps(entries)}\n\n"
+                    else:
+                        yield f"event: {t}\ndata: {json.dumps(data, default=str)}\n\n"
+                if not changes or time.monotonic() - last_ping > 15:
+                    last_ping = time.monotonic()
+                    yield ": ping\n\n"
+
+        return StreamingResponse(gen(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    return app

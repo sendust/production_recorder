@@ -1,0 +1,335 @@
+"""Engine: owns the channel threads and the shared services.
+
+Threads at runtime
+  ch<N>             one supervisor per channel (+2 pipe readers per ffmpeg, +1 transfer)
+  supervisor        restarts dead channel threads, publishes channel status (2 Hz / on change)
+  sysinfo           host metrics (+ gpu reader, + one disk probe per path)
+  mediamtx-sync     preview path registration / reachability
+  scheduler         timed recordings
+  gang-<host>       one poller per remote host
+  osc               UDP control server
+HTTP requests are served by uvicorn's thread pool and only enqueue commands.
+"""
+from __future__ import annotations
+
+import logging
+import logging.handlers
+import os
+import shutil
+import subprocess
+import threading
+import time
+from typing import Dict, Iterable, List, Optional, Union
+
+from .channel import Channel
+from .config import ConfigError, ConfigStore, StateStore
+from .events import EventHub
+from .mediamtx import MediaMTXSync
+
+log = logging.getLogger("svcr.engine")
+VERSION = "2.0.0"
+
+ACTIONS = {
+    "rec_start": {"record": True}, "rec_stop": {"record": False},
+    "monitor_on": {"monitor": True}, "monitor_off": {"monitor": False},
+    "test_on": {"test": True}, "test_off": {"test": False},
+    "transfer_on": {"transfer": True}, "transfer_off": {"transfer": False},
+}
+TOGGLES = {"rec_toggle": "record", "monitor_toggle": "monitor", "test_toggle": "test",
+           "transfer_toggle": "transfer"}
+CONFIG_ACTIONS = ("set_target_path",)
+ALL_ACTIONS = sorted(list(ACTIONS) + list(TOGGLES) + list(CONFIG_ACTIONS) + ["set_tag"])
+STAGGERED = ("rec_start", "monitor_on", "rec_toggle", "monitor_toggle")
+
+
+class NvencAllocator:
+    def __init__(self):
+        self.available = False
+        self._lock = threading.Lock()
+        self._holders: set = set()
+        self.cap = 3
+        self.prefer = True
+
+    def probe(self, ffmpeg: str) -> bool:
+        try:
+            r = subprocess.run([ffmpeg, "-hide_banner", "-v", "error", "-f", "lavfi", "-i",
+                                "nullsrc=s=256x256:d=0.1", "-c:v", "h264_nvenc", "-f", "null", "-"],
+                               capture_output=True, timeout=20)
+            self.available = r.returncode == 0
+        except Exception:
+            self.available = False
+        log.info("NVENC %s", "available" if self.available else "not available (preview uses libx264)")
+        return self.available
+
+    def acquire(self, ch_id: int) -> bool:
+        if not (self.available and self.prefer):
+            return False
+        with self._lock:
+            if ch_id in self._holders:
+                return True
+            if len(self._holders) < self.cap:
+                self._holders.add(ch_id)
+                return True
+        log.info("NVENC session cap (%d) reached, ch%s preview falls back to libx264", self.cap, ch_id)
+        return False
+
+    def release(self, ch_id: int) -> None:
+        with self._lock:
+            self._holders.discard(ch_id)
+
+    def status(self) -> dict:
+        with self._lock:
+            return {"available": self.available, "cap": self.cap, "in_use": sorted(self._holders)}
+
+
+class Engine:
+    def __init__(self, config_path: str, base_dir: str):
+        self.base_dir = base_dir
+        self.log_dir = os.path.join(base_dir, "log")
+        os.makedirs(self.log_dir, exist_ok=True)
+        self.config = ConfigStore(config_path)
+        self.config.load()
+        self.state = StateStore(os.path.join(base_dir, "state.json"))
+        self.hub = EventHub()
+        self.ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
+        self.nvenc = NvencAllocator()
+        self.channels: Dict[int, Channel] = {}
+        self._ch_lock = threading.RLock()
+        self._poke = threading.Event()
+        self._stop = threading.Event()
+        self._ff_loggers: Dict[int, logging.Logger] = {}
+        self.started_at = time.time()
+        self.mtx = MediaMTXSync(self)
+        from .sysinfo import SysMonitor
+        from .scheduler import Scheduler
+        from .gang import GangController
+        from .osc import OscServer
+        self.sysinfo = SysMonitor(self)
+        self.scheduler = Scheduler(self, os.path.join(base_dir, "schedule.json"))
+        self.gang = GangController(self)
+        self.osc = OscServer(self)
+        self.config.on_change(self._on_config_change)
+
+    # ------------------------------------------------------------------ context for channels
+    @property
+    def host_name(self) -> str:
+        return self.config.section("server").get("name", "SVCR")
+
+    def mediamtx_reachable(self) -> bool:
+        return self.mtx.reachable
+
+    def poke(self) -> None:
+        self._poke.set()
+
+    def ffmpeg_logger(self, ch_id: int) -> logging.Logger:
+        lg = self._ff_loggers.get(ch_id)
+        if lg is None:
+            lg = logging.getLogger(f"svcr.ffmpeg.ch{ch_id}")
+            lg.propagate = False
+            lg.setLevel(logging.DEBUG)
+            h = logging.handlers.RotatingFileHandler(
+                os.path.join(self.log_dir, f"ffmpeg_ch{ch_id}.log"), maxBytes=5_000_000,
+                backupCount=3, encoding="utf-8")
+            h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+            lg.addHandler(h)
+            # ffmpeg errors also go to the main log (and the web log panel)
+            fwd = logging.getLogger(f"svcr.ch{ch_id}")
+            class _Fwd(logging.Handler):
+                def emit(self, record):
+                    if record.levelno >= logging.WARNING:
+                        fwd.handle(record)
+            lg.addHandler(_Fwd())
+            self._ff_loggers[ch_id] = lg
+        return lg
+
+    # ------------------------------------------------------------------ lifecycle
+    def start(self) -> None:
+        prev = self.config.section("preview")
+        self.nvenc.cap = int(prev.get("nvenc_max_sessions", 3))
+        self.nvenc.prefer = bool(prev.get("prefer_nvenc", True))
+        self.nvenc.probe(self.ffmpeg)
+        self.mtx.start()
+        for _ in range(20):  # give the first reachability check a moment
+            if self.mtx.reachable:
+                break
+            time.sleep(0.1)
+        self._sync_channels(self.config.get())
+        threading.Thread(target=self._supervise, name="supervisor", daemon=True).start()
+        self.sysinfo.start()
+        self.scheduler.start()
+        self.gang.start()
+        self.osc.start()
+        log.info("engine started: %d channel(s)", len(self.channels))
+
+    def shutdown(self) -> None:
+        log.info("engine shutting down (stopping ffmpeg processes gracefully)")
+        self._stop.set()
+        for svc in (self.osc, self.scheduler, self.gang, self.sysinfo, self.mtx):
+            try:
+                svc.stop()
+            except Exception:
+                pass
+        with self._ch_lock:
+            chans = list(self.channels.values())
+        for ch in chans:
+            ch.submit("shutdown")
+        grace = float(self.config.section("recording").get("graceful_stop_sec", 20)) + 15
+        deadline = time.monotonic() + grace
+        for ch in chans:
+            ch.join(timeout=max(0.1, deadline - time.monotonic()))
+
+    def _on_config_change(self, cfg: dict) -> None:
+        prev = cfg["preview"]
+        self.nvenc.cap = int(prev.get("nvenc_max_sessions", 3))
+        self.nvenc.prefer = bool(prev.get("prefer_nvenc", True))
+        self._sync_channels(cfg)
+        self.mtx.kick()
+        self.gang.reload()
+        self.osc.reload()
+        self.poke()
+
+    def _sync_channels(self, cfg: dict) -> None:
+        with self._ch_lock:
+            want = {c["id"]: c for c in cfg["channels"] if c["enabled"]}
+            all_ids = {c["id"] for c in cfg["channels"]}
+            for ch_id in list(self.channels):
+                if ch_id not in want:
+                    ch = self.channels.pop(ch_id)
+                    ch.submit("shutdown")
+                    log.info("channel %s removed/disabled", ch_id)
+                    if ch_id not in all_ids:
+                        self.state.forget(ch_id)
+            for ch_id in want:
+                if ch_id in self.channels:
+                    self.channels[ch_id].submit("config")
+                else:
+                    ch = Channel(ch_id, self)
+                    self.channels[ch_id] = ch
+                    ch.start()
+
+    def _supervise(self) -> None:
+        while not self._stop.is_set():
+            self._poke.wait(0.5)
+            self._poke.clear()
+            with self._ch_lock:
+                items = list(self.channels.items())
+            for ch_id, ch in items:
+                if not ch.is_alive() and not ch.stop_evt.is_set():
+                    log.error("channel %s thread died; respawning", ch_id)
+                    orphan = ch.proc
+                    if orphan and orphan.alive():
+                        threading.Thread(target=orphan.stop, args=(5.0,), daemon=True).start()
+                    new = Channel(ch_id, self)
+                    with self._ch_lock:
+                        if self.channels.get(ch_id) is ch:
+                            self.channels[ch_id] = new
+                            new.start()
+            self.hub.publish("channels", self.channels_snapshot())
+
+    # ------------------------------------------------------------------ queries
+    def channels_snapshot(self) -> List[dict]:
+        with self._ch_lock:
+            items = sorted(self.channels.items())
+        out = []
+        now = time.monotonic()
+        for _, ch in items:
+            s = ch.snapshot()
+            s["alive"] = ch.is_alive()
+            s["responsive"] = now - ch.heartbeat < 60
+            out.append(s)
+        return out
+
+    def channel(self, ch_id: int) -> Optional[Channel]:
+        with self._ch_lock:
+            return self.channels.get(ch_id)
+
+    def info(self) -> dict:
+        srv = self.config.section("server")
+        m = self.config.section("mediamtx")
+        return {"name": srv["name"], "version": VERSION, "uptime": time.time() - self.started_at,
+                "nvenc": self.nvenc.status(), "mediamtx": {**self.mtx.status(), "whep_port": m["whep_port"]},
+                "transfer_method": self.config.section("recording").get("transfer_method", "copy"),
+                "osc": {"enabled": self.osc.enabled, "port": self.osc.port}}
+
+    def status_compact(self) -> dict:
+        """Small status document used by gang controllers and simple clients."""
+        chans = [{k: s.get(k) for k in ("id", "name", "state", "reason", "record", "monitor", "test",
+                                         "transfer", "transfer_allowed", "codec", "codec_label",
+                                         "target_path", "rec_started", "rec_elapsed", "current_file")}
+                 for s in self.channels_snapshot()]
+        sysi = self.sysinfo.summary()
+        return {"host": {"name": self.host_name, "version": VERSION}, "channels": chans,
+                "sys": {"cpu": sysi.get("cpu"), "mem": sysi.get("mem"),
+                        "gpus": [{"util": g.get("util"), "enc": g.get("enc")} for g in (sysi.get("gpus") or [])],
+                        "disks": [{"paths": d["paths"], "free": d["free"], "total": d["total"],
+                                   "est_sec": d["est_sec"]} for d in (sysi.get("disks") or [])]}}
+
+    # ------------------------------------------------------------------ control
+    def resolve_ids(self, ids: Union[str, Iterable, None]) -> List[int]:
+        with self._ch_lock:
+            known = sorted(self.channels)
+        if ids in (None, "all", "*"):
+            return known
+        out = []
+        for i in ([ids] if isinstance(ids, (int, str)) else ids):
+            try:
+                n = int(i)
+            except (TypeError, ValueError):
+                continue
+            if n in known:
+                out.append(n)
+        return out
+
+    def command(self, ch_id: int, action: str, value=None, source: str = "api",
+                delay: float = 0.0) -> dict:
+        ch = self.channel(ch_id)
+        if ch is None:
+            return {"id": ch_id, "ok": False, "error": "no such channel"}
+        if action in ACTIONS:
+            kw = dict(ACTIONS[action])
+        elif action in TOGGLES:
+            key = TOGGLES[action]
+            kw = {key: not ch.want[key]}
+        elif action == "set_tag":
+            kw = {"tag": str(value or "")}
+        elif action == "set_target_path":
+            return self.set_target_path([ch_id], value)
+        else:
+            return {"id": ch_id, "ok": False, "error": f"unknown action '{action}'"}
+        if kw.get("record") is True:
+            kw["owner"] = source if source.startswith("sched:") else "manual"
+            if action in ("rec_start", "rec_toggle"):
+                kw["session_tag"] = "" if value in (None, "") else str(value)
+        if kw.get("transfer") and not ch.transfer_allowed():
+            return {"id": ch_id, "ok": False, "error": "transfer is disabled for this codec"}
+        ch.submit("set", source=source, delay=delay, **kw)
+        log.info("ch%s %s (%s)", ch_id, action, source)
+        self.poke()
+        return {"id": ch_id, "ok": True, "action": action}
+
+    def batch(self, ids, action: str, value=None, source: str = "api") -> List[dict]:
+        targets = self.resolve_ids(ids)
+        if action == "set_target_path":
+            return [self.set_target_path(targets, value)]
+        stagger = float(self.config.section("control").get("batch_stagger_ms", 300)) / 1000
+        out = []
+        for i, ch_id in enumerate(targets):
+            d = i * stagger if action in STAGGERED else 0.0
+            out.append(self.command(ch_id, action, value, source=source, delay=d))
+        return out
+
+    def set_target_path(self, ids: List[int], path) -> dict:
+        path = str(path or "").strip()
+        if path and not path.startswith("/"):
+            return {"ok": False, "error": "target path must be absolute"}
+
+        def mutate(cfg):
+            for c in cfg["channels"]:
+                if c["id"] in ids:
+                    c["target_path"] = path
+        try:
+            self.config.update(mutate)
+        except ConfigError as e:
+            return {"ok": False, "error": str(e)}
+        log.info("target path of channels %s set to '%s'", ids, path)
+        return {"ok": True, "ids": ids, "target_path": path}

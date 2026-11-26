@@ -1,0 +1,19 @@
+# systemd unit example: copy to /etc/systemd/system/svcr.service, adjust paths/user, then
+#   sudo systemctl daemon-reload && sudo systemctl enable --now svcr
+[Unit]
+Description=SVCR multichannel DeckLink recorder
+After=network-online.target mediamtx.service
+Wants=network-online.target
+
+[Service]
+User=sendust
+WorkingDirectory=/home/sendust/svcr2026_allnew
+ExecStart=/home/sendust/svcr2026_allnew/.venv/bin/python -m svcr -c /home/sendust/svcr2026_allnew/config.json
+# SIGINT lets every channel finish its file (MXF footer) before exit
+KillSignal=SIGINT
+TimeoutStopSec=60
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

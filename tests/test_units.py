@@ -1,0 +1,115 @@
+"""Fast unit tests (no ffmpeg, no network)."""
+import os
+from datetime import datetime
+
+import pytest
+
+from svcr.codecs import CODECS, get_profile
+from svcr.config import ConfigError, normalize
+from svcr.ffcmd import PreviewPlan, build_command, dropframe_timecode, render_basename
+from svcr.osc import decode, encode
+from svcr.scheduler import active_window, validate
+from svcr.transfer.copy import mxf_partition_regions
+
+CH = {"id": 3, "name": "CAM A", "prefix": "SBS", "device": "DeckLink Duo (1)", "format_code": "Hi59",
+      "input_extra": ""}
+
+
+def test_codec_extensions_and_transfer_rules():
+    exp = {"xdcam50": ("mxf", True), "xdcamex": ("mp4", False), "prores_mov": ("mov", False),
+           "prores_mxf": ("mxf", True), "mpeg2ts": ("ts", True)}
+    for cid, (ext, xfer) in exp.items():
+        p = get_profile(cid, "lt")
+        assert (p.ext, p.transfer_allowed) == (ext, xfer), cid
+    assert set(CODECS) == set(exp)
+    assert get_profile("prores_mov", "lt").video_args[3] == "1"
+    assert get_profile("prores_mov", "normal").video_args[3] == "2"
+    assert get_profile("prores_mov", "hq").video_args[3] == "3"
+
+
+def test_ts_has_two_quad_ac3_streams():
+    cmd = build_command(CH, record=True, test=False, profile=get_profile("mpeg2ts"), output_path="/r/x.ts")
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert fc.count("pan=quad") == 2
+    assert cmd[cmd.index("-c:a") + 1] == "ac3"
+    assert cmd.count("-map") == 3  # 1 video + 2 audio
+
+
+def test_mxf_has_8_mono_pcm_tracks_and_timecode():
+    cmd = build_command(CH, record=True, test=False, profile=get_profile("xdcam50"),
+                        output_path="/r/%H.mxf", segmented=True, segment_sec=600, timecode="10:00:00;00")
+    assert cmd.count("-map") == 9
+    assert "pcm_s24le" in cmd and "-timecode" in cmd and "-increment_tc" in cmd
+    assert cmd[cmd.index("-segment_format") + 1] == "mxf"
+    assert cmd[cmd.index("-i") + 1] == "DeckLink Duo (1)"
+
+
+def test_preview_outputs_are_udp_and_independent_of_record():
+    plan = PreviewPlan("127.0.0.1", 25010, "libx264", 360)
+    cmd = build_command(CH, record=False, test=True, profile=None, preview=plan)
+    outs = [c for c in cmd if c.startswith("udp://")]
+    assert outs == [f"udp://127.0.0.1:{25010 + i}?pkt_size=1316" for i in range(5)]
+    assert "lavfi" in cmd and "rtsp" not in " ".join(cmd)
+    assert "scale=640:360" in cmd[cmd.index("-filter_complex") + 1]
+
+
+def test_render_basename():
+    now = datetime(2026, 11, 26, 9, 5, 7)
+    t = "{prefix}{tag}{name}_{date}_{time}"
+    assert render_basename(t, CH, "", "H", "xdcam50", False, now) == "SBS_CAM A_20261126_090507"
+    assert render_basename(t, CH, "뉴스 9", "H", "xdcam50", True, now) == "SBS_뉴스 9_CAM A_%Y%m%d_%H%M%S"
+    assert render_basename(t, {**CH, "prefix": "50%"}, "", "H", "x", True, now).startswith("50%%_")
+    assert "/" not in render_basename("{name}", {**CH, "name": "a/b"}, "", "H", "x", False, now)
+
+
+def test_dropframe_timecode():
+    assert dropframe_timecode(datetime(2026, 1, 1, 10, 1, 0, 0)) == "10:01:00;02"
+    assert dropframe_timecode(datetime(2026, 1, 1, 10, 10, 0, 0)) == "10:10:00;00"
+    assert dropframe_timecode(datetime(2026, 1, 1, 23, 59, 59, 990000)) == "23:59:59;29"
+
+
+def test_config_validation():
+    good = normalize({"channels": [{"id": 1, "device": "A"}, {"id": 2, "device": "B"}]})
+    assert good["channels"][0]["preview_port"] != good["channels"][1]["preview_port"]
+    with pytest.raises(ConfigError, match="already used"):
+        normalize({"channels": [{"id": 1, "device": "A"}, {"id": 2, "device": "A"}]})
+    with pytest.raises(ConfigError, match="duplicate"):
+        normalize({"channels": [{"id": 1}, {"id": 1}]})
+    with pytest.raises(ConfigError, match="unknown codec"):
+        normalize({"channels": [{"id": 1, "codec": "h265"}]})
+    # same device allowed when one of them is disabled
+    normalize({"channels": [{"id": 1, "device": "A"}, {"id": 2, "device": "A", "enabled": False}]})
+
+
+def test_osc_roundtrip_and_bundle():
+    msg = encode("/svcr/ch/1/rec", 1, "tag", 0.5, True)
+    assert decode(msg) == [("/svcr/ch/1/rec", [1, "tag", 0.5, True])]
+    import struct
+    bundle = b"#bundle\0" + b"\0" * 8 + struct.pack(">i", len(msg)) + msg
+    assert decode(bundle)[0][0] == "/svcr/ch/1/rec"
+
+
+def test_schedule_windows():
+    e = validate({"channel": 1, "start": "23:00", "end": "01:00", "date": "2026-11-26"})
+    assert active_window(e, datetime(2026, 11, 26, 23, 30))
+    assert active_window(e, datetime(2026, 11, 27, 0, 30))
+    assert not active_window(e, datetime(2026, 11, 27, 1, 0))
+    w = validate({"channel": 1, "start": "09:00", "end": "10:00", "days": [3]})  # Thursday
+    assert active_window(w, datetime(2026, 11, 26, 9, 30))   # 2026-11-26 is a Thursday
+    assert not active_window(w, datetime(2026, 11, 27, 9, 30))
+
+
+def test_mxf_rip_parser(tmp_path):
+    import struct
+    part = bytes.fromhex("060e2b34020501010d01020101020400") + bytes([0x83, 0, 0, 4]) + b"ABCD"
+    body_off = 100
+    data = bytearray(part + b"\0" * (body_off - len(part)))
+    data += bytes.fromhex("060e2b34020501010d01020101030400") + bytes([0x04]) + b"WXYZ"
+    entries = struct.pack(">IQ", 0, 0) + struct.pack(">IQ", 1, body_off)
+    rip_len = 16 + 1 + len(entries) + 4
+    data += bytes.fromhex("060e2b34020501010d01020101110100") + bytes([len(entries) + 4]) + entries
+    data += struct.pack(">I", rip_len)
+    p = tmp_path / "x.mxf"
+    p.write_bytes(bytes(data))
+    with open(p, "rb") as f:
+        assert mxf_partition_regions(f, os.path.getsize(p)) == [(0, 24), (100, 21)]

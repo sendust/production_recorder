@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SVCR Recorder</title>
+<link rel="icon" href="/favicon.ico">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="top">
+  <h1 id="hostname">SVCR</h1>
+  <span class="clock" id="clock"></span>
+  <span id="pills" class="row"></span>
+  <span class="grow"></span>
+  <button class="rec" id="recAll">REC ALL</button>
+  <button id="stopAll">STOP ALL</button>
+  <button id="monAll" title="모든 채널 입력확인 켜기">입력확인 ALL</button>
+  <button id="monNone" title="모든 채널 입력확인 끄기">입력확인 OFF</button>
+  <nav><a href="/settings">설정</a><a href="/gang">Gang</a><a href="/docs" target="_blank">API</a></nav>
+</header>
+<main>
+  <section class="panel" id="sysPanel">
+    <div class="hd">시스템 <span class="grow"></span>
+      <button class="small" id="sysMode">표시: overlay</button>
+      <button class="small" id="sysToggle">접기</button></div>
+    <div class="bd" id="sysBody"></div>
+  </section>
+  <div class="grid" id="grid"></div>
+  <section class="panel" id="logPanel" style="margin-top:12px">
+    <div class="hd">로그 <span class="grow"></span><button class="small" id="logToggle">접기</button></div>
+    <div class="bd"><div class="log" id="log"></div></div>
+  </section>
+</main>
+<script src="/static/reader.js"></script>
+<script src="/static/common.js"></script>
+<script src="/static/sysinfo.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,119 @@
+{
+  "server": {
+    "name": "SVCR-1",
+    "host": "0.0.0.0",
+    "port": 8100
+  },
+  "mediamtx": {
+    "rtsp_url": "rtsp://127.0.0.1:8554",
+    "api_url": "http://127.0.0.1:9997",
+    "whep_port": 8889,
+    "path_prefix": "svcr_",
+    "udp_host": "127.0.0.1",
+    "udp_base_port": 25000
+  },
+  "preview": {
+    "enabled": true,
+    "prefer_nvenc": true,
+    "nvenc_max_sessions": 3,
+    "height": 360
+  },
+  "recording": {
+    "filename_template": "{prefix}{tag}{name}_{date}_{time}",
+    "min_free_gb": 20,
+    "transfer_method": "copy",
+    "graceful_stop_sec": 20
+  },
+  "watchdog": {
+    "progress_timeout_sec": 8,
+    "stagnation_timeout_sec": 10,
+    "restart_hold_sec": 3,
+    "max_backoff_sec": 30
+  },
+  "control": {
+    "batch_stagger_ms": 300,
+    "osc_enabled": true,
+    "osc_port": 9000
+  },
+  "sysinfo": {
+    "interval_sec": 1.0,
+    "history_sec": 600,
+    "disk_interval_sec": 5
+  },
+  "gang": {
+    "hosts": [
+      {
+        "id": "http://10.0.0.2:8100",
+        "label": "ingest-2",
+        "url": "http://10.0.0.2:8100",
+        "channels": null
+      }
+    ]
+  },
+  "channels": [
+    {
+      "id": 1,
+      "name": "CH1",
+      "enabled": true,
+      "device": "DeckLink Duo (1)",
+      "format_code": "Hi59",
+      "input_extra": "",
+      "codec": "xdcam50",
+      "prores_profile": "hq",
+      "rec_path": "/mnt/local_storage",
+      "target_path": "/mnt/nas_storage",
+      "prefix": "",
+      "segment_enabled": true,
+      "segment_minutes": 60.0,
+      "preview_port": 25000
+    },
+    {
+      "id": 2,
+      "name": "CH2",
+      "enabled": true,
+      "device": "DeckLink Duo (2)",
+      "format_code": "Hi59",
+      "input_extra": "",
+      "codec": "xdcam50",
+      "prores_profile": "hq",
+      "rec_path": "/mnt/local_storage",
+      "target_path": "/mnt/nas_storage",
+      "prefix": "",
+      "segment_enabled": true,
+      "segment_minutes": 60.0,
+      "preview_port": 25010
+    },
+    {
+      "id": 3,
+      "name": "CH3",
+      "enabled": true,
+      "device": "DeckLink Duo (3)",
+      "format_code": "Hi59",
+      "input_extra": "",
+      "codec": "prores_mxf",
+      "prores_profile": "hq",
+      "rec_path": "/mnt/local_storage",
+      "target_path": "/mnt/nas_storage",
+      "prefix": "",
+      "segment_enabled": true,
+      "segment_minutes": 60.0,
+      "preview_port": 25020
+    },
+    {
+      "id": 4,
+      "name": "CH4",
+      "enabled": true,
+      "device": "DeckLink Duo (4)",
+      "format_code": "Hi59",
+      "input_extra": "",
+      "codec": "mpeg2ts",
+      "prores_profile": "hq",
+      "rec_path": "/mnt/local_storage",
+      "target_path": "/mnt/nas_storage",
+      "prefix": "",
+      "segment_enabled": true,
+      "segment_minutes": 60.0,
+      "preview_port": 25030
+    }
+  ]
+}

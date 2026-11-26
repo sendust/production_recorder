@@ -1,0 +1,126 @@
+"use strict";
+// Shared helpers for all pages.
+
+async function api(method, url, body) {
+  const opt = { method, headers: {} };
+  if (body !== undefined) { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
+  const r = await fetch(url, opt);
+  const text = await r.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  if (!r.ok) {
+    const msg = data && data.detail ? (typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail)) : text;
+    throw new Error(msg || `HTTP ${r.status}`);
+  }
+  return data;
+}
+
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === "class") e.className = v;
+    else if (k === "style") e.style.cssText = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (k === "html") e.innerHTML = v;
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of kids.flat()) if (c !== null && c !== undefined && c !== false) e.append(c.nodeType ? c : String(c));
+  return e;
+}
+
+function toast(msg, err) {
+  let box = document.getElementById("toast");
+  if (!box) { box = el("div", { id: "toast" }); document.body.append(box); }
+  const t = el("div", { class: err ? "err" : "" }, msg);
+  box.append(t);
+  setTimeout(() => t.remove(), err ? 7000 : 3000);
+}
+
+const fmt = {
+  dur(sec) {
+    if (sec === null || sec === undefined || !isFinite(sec)) return "--:--:--";
+    sec = Math.max(0, Math.floor(sec));
+    const h = Math.floor(sec / 3600), m = Math.floor(sec / 60) % 60, s = sec % 60;
+    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  },
+  longDur(sec) {
+    if (sec === null || sec === undefined || !isFinite(sec)) return "-";
+    const d = Math.floor(sec / 86400), h = Math.floor(sec / 3600) % 24, m = Math.floor(sec / 60) % 60;
+    return d ? `${d}일 ${h}시간` : `${h}시간 ${String(m).padStart(2, "0")}분`;
+  },
+  bytes(b) {
+    if (!b && b !== 0) return "-";
+    const u = ["B", "KB", "MB", "GB", "TB", "PB"]; let i = 0;
+    while (b >= 1000 && i < u.length - 1) { b /= 1000; i++; }
+    return `${b.toFixed(b >= 100 || i === 0 ? 0 : 1)} ${u[i]}`;
+  },
+  bps(v) {
+    if (!v && v !== 0) return "-";
+    const u = ["bps", "Kbps", "Mbps", "Gbps"]; let i = 0;
+    while (v >= 1000 && i < u.length - 1) { v /= 1000; i++; }
+    return `${v.toFixed(v >= 100 || i === 0 ? 0 : 1)} ${u[i]}`;
+  },
+};
+
+// SSE with automatic reconnect. handlers: {topic: fn(data)}
+function subscribe(topics, handlers, onState) {
+  let es = null, closed = false;
+  const open = () => {
+    es = new EventSource(`/api/v1/events?topics=${topics.join(",")}`);
+    es.onopen = () => onState && onState(true);
+    es.onerror = () => { onState && onState(false); };
+    for (const t of topics) es.addEventListener(t, ev => {
+      try { handlers[t] && handlers[t](JSON.parse(ev.data)); } catch (e) { console.error(t, e); }
+    });
+  };
+  open();
+  return { close() { closed = true; es && es.close(); } };
+}
+
+function modal(title, body, buttons) {
+  const bg = el("div", { class: "modal-bg" });
+  const close = () => bg.remove();
+  const ft = el("div", { class: "ft" });
+  for (const b of buttons || [{ label: "닫기" }]) {
+    ft.append(el("button", { class: b.cls || "", onclick: async () => {
+      if (b.action) { const keep = await b.action(close); if (keep === true) return; }
+      close();
+    } }, b.label));
+  }
+  bg.append(el("div", { class: "modal" }, el("div", { class: "hd" }, title), el("div", { class: "bd" }, body), ft));
+  bg.addEventListener("mousedown", e => { if (e.target === bg) close(); });
+  document.body.append(bg);
+  return { close, bg };
+}
+
+function clockTick(node) {
+  const upd = () => {
+    const d = new Date();
+    const p = n => String(n).padStart(2, "0");
+    node.textContent = `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  };
+  upd(); setInterval(upd, 500);
+}
+
+function lsGet(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } }
+function lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* ignore */ } }
+
+// Directory picker backed by /api/v1/fs/browse
+function pickDir(start, onPick) {
+  const list = el("div", { style: "display:grid;gap:2px;max-height:50vh;overflow:auto" });
+  const cur = el("input", { type: "text", style: "width:100%", value: start || "/" });
+  const load = async (p) => {
+    try {
+      const r = await api("GET", `/api/v1/fs/browse?path=${encodeURIComponent(p)}`);
+      cur.value = r.path; list.innerHTML = "";
+      if (r.parent !== null) list.append(el("button", { class: "small", style: "text-align:left", onclick: () => load(r.parent) }, "⬆ .."));
+      for (const d of r.dirs) list.append(el("button", { class: "small", style: "text-align:left",
+        onclick: () => load((r.path === "/" ? "" : r.path) + "/" + d) }, "📁 " + d));
+    } catch (e) { toast(e.message, true); }
+  };
+  cur.addEventListener("change", () => load(cur.value));
+  modal("폴더 선택", el("div", { style: "display:grid;gap:8px" }, cur, list), [
+    { label: "취소" }, { label: "선택", cls: "primary", action: () => onPick(cur.value) }]);
+  load(start || "/");
+}

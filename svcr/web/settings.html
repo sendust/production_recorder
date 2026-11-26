@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SVCR Settings</title>
+<link rel="icon" href="/favicon.ico">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="top">
+  <h1>환경설정</h1>
+  <span class="muted" id="hostname"></span>
+  <span class="grow"></span>
+  <span id="dirty" class="pill warn" style="display:none">저장 안 됨</span>
+  <button id="revert">되돌리기</button>
+  <button class="primary" id="save">저장</button>
+  <nav><a href="/">녹화</a><a href="/gang">Gang</a></nav>
+</header>
+<main>
+  <div id="errors"></div>
+  <section class="panel">
+    <div class="hd">채널 <span class="grow"></span>
+      <button class="small" id="refreshDev">DeckLink 새로고침</button>
+      <button class="small primary" id="addCh">+ 채널 추가</button></div>
+    <div class="bd" id="channels"></div>
+  </section>
+  <section class="panel">
+    <div class="hd">녹화 / 파일명</div>
+    <div class="bd form" id="fRecording"></div>
+  </section>
+  <section class="panel">
+    <div class="hd">프리뷰 / MediaMTX</div>
+    <div class="bd form" id="fPreview"></div>
+  </section>
+  <section class="panel">
+    <div class="hd">제어 / 워치독 / 서버</div>
+    <div class="bd form" id="fControl"></div>
+  </section>
+</main>
+<script src="/static/common.js"></script>
+<script src="/static/settings.js"></script>
+</body>
+</html>
