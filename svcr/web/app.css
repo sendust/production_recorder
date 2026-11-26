@@ -209,3 +209,16 @@ table.fx tr.rec td { background: #3a1216; }
 table.fx tr:hover td { background: #222833; }
 .fx-rec { color: #ff5b61; font-weight: 700; animation: blink 1.2s infinite; }
 .fx-busy { color: var(--warn); font-weight: 600; }
+
+.card .hd .devname { font: 11px var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
+.card .hd .devname.test { text-decoration: line-through; }
+.card .hd .name { white-space: nowrap; }
+.wstat { font-size: 12px; padding: 4px 8px; border-radius: 5px; background: var(--panel2); }
+.wstat.ok { color: var(--ok); border: 1px solid #1f5a37; }
+.wstat.bad { color: #ff6b6b; border: 1px solid #6a2a2a; }
+.mini .dlabel { display: inline-flex; gap: 4px; align-items: center; max-width: 380px; min-width: 0; }
+.mini .dlabel .dpath { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.role { font: 700 10px var(--mono); padding: 0 5px; border-radius: 3px; }
+.role.rec { background: #5a1418; color: #ffb3b3; }
+.role.target { background: #1d3a5f; color: #a9d1ff; }

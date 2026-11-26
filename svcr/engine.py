@@ -265,8 +265,9 @@ class Engine:
         return {"host": {"name": self.host_name, "version": VERSION}, "channels": chans,
                 "sys": {"cpu": sysi.get("cpu"), "mem": sysi.get("mem"),
                         "gpus": [{"util": g.get("util"), "enc": g.get("enc")} for g in (sysi.get("gpus") or [])],
-                        "disks": [{"paths": d["paths"], "free": d["free"], "total": d["total"],
-                                   "est_sec": d["est_sec"]} for d in (sysi.get("disks") or [])]}}
+                        "disks": [{"paths": d["paths"], "roles": d.get("roles", []), "free": d["free"],
+                                   "total": d["total"], "est_sec": d["est_sec"], "ok": d.get("ok")}
+                                  for d in (sysi.get("disks") or [])]}}
 
     # ------------------------------------------------------------------ control
     def resolve_ids(self, ids: Union[str, Iterable, None]) -> List[int]:

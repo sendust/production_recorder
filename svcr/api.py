@@ -179,9 +179,10 @@ def create_app(engine) -> FastAPI:
         return list_decklink(engine.ffmpeg, refresh)
 
     @app.get("/api/v1/fs/browse", tags=["config"])
-    def browse(path: str = "/"):
+    def browse(path: str = "/", check_write: bool = False):
+        """Folder listing. check_write=true also creates/deletes a temp file to test writability."""
         try:
-            return FileManager.browse_dirs(path)
+            return FileManager.browse_dirs(path, check_write)
         except FileError as e:
             raise HTTPException(e.status, str(e))
 
@@ -290,10 +291,10 @@ def create_app(engine) -> FastAPI:
         return {"results": engine.gang.command(body.targets, body.action, body.value)}
 
     @app.get("/api/v1/gang/browse", tags=["gang"])
-    def gang_browse(host: str, path: str = "/"):
+    def gang_browse(host: str, path: str = "/", check_write: bool = False):
         """Browse folders on a registered host (reference host for target-path picking)."""
         try:
-            return engine.gang.browse(host, path)
+            return engine.gang.browse(host, path, check_write)
         except KeyError:
             raise HTTPException(404, "no such host")
         except Exception as e:

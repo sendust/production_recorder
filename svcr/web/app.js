@@ -35,6 +35,7 @@ class Card {
     this.nameEl = el("span", { class: "name" });
     this.timeEl = el("span", { class: "rectime" }, "--:--:--");
     this.srcEl = el("span", { class: "srcbadge" });
+    this.devEl = el("span", { class: "devname" });
     this.video = el("video", { muted: true, autoplay: true, playsinline: true });
     this.video.muted = true;
     this.ovl = el("div", { class: "ovl" }, "입력 확인 꺼짐");
@@ -62,7 +63,7 @@ class Card {
     this.xferChk = this.check("전송", v => this.act(v ? "transfer_on" : "transfer_off"));
 
     this.node = el("div", { class: "card" },
-      el("div", { class: "hd" }, this.stateEl, this.nameEl, el("span", { class: "id" }, `#${snap.id}`), this.srcEl, this.timeEl),
+      el("div", { class: "hd" }, this.stateEl, this.nameEl, el("span", { class: "id" }, `#${snap.id}`), this.devEl, this.srcEl, this.timeEl),
       el("div", { class: "media" }, el("div", { class: "vid" }, this.video, this.ovl, this.badge),
         el("div", { class: "mwrap" }, this.meters)),
       el("div", { class: "info" }, this.fileEl, this.statsEl, this.xferEl),
@@ -107,6 +108,9 @@ class Card {
     this.stateEl.textContent = { RECORDING: "REC", MONITOR: "MON", STOPPED: "STOP", STARTING: "START",
       STOPPING: "STOPPING", RETRY: "RETRY", ERROR: "ERROR" }[s.state] || s.state;
     this.nameEl.textContent = s.name;
+    this.devEl.textContent = s.device || "장치 미지정";
+    this.devEl.title = `DeckLink 입력: ${s.device || "-"}${s.test ? " (현재 TEST 신호 사용 중)" : ""}`;
+    this.devEl.classList.toggle("test", !!s.test);
     const rec = s.rec_started && s.record;
     const sched = s.record && s.owner && s.owner.startsWith("sched:")
       ? (SCHEDULES.find(x => `sched:${x.id}` === s.owner) || {}) : null;
@@ -279,9 +283,34 @@ function renderChannels(list) {
 
 // ------------------------------------------------------------------ log
 const logBox = () => document.getElementById("log");
+let LOG_FOLLOW = lsGet("log.follow", true);
+
+function setFollow(v) {
+  LOG_FOLLOW = v; lsSet("log.follow", v);
+  const b = document.getElementById("logFollow");
+  b.classList.toggle("primary", v);
+  b.textContent = v ? "FOLLOW ON" : "FOLLOW OFF";
+  if (v) logBox().scrollTop = logBox().scrollHeight;
+}
+
+async function copyLogs() {
+  const text = [...logBox().children].map(d => d.textContent).join("\n");
+  try {
+    // navigator.clipboard needs a secure context (https/localhost); fall back for http://<ip>
+    if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(text);
+    else {
+      const ta = el("textarea", { style: "position:fixed;left:-9999px;top:0" });
+      ta.value = text; document.body.append(ta); ta.select();
+      const ok = document.execCommand("copy"); ta.remove();
+      if (!ok) throw new Error("브라우저가 복사를 허용하지 않습니다");
+    }
+    toast(`로그 ${logBox().children.length}줄 복사됨`);
+  } catch (e) { toast(`복사 실패: ${e.message}`, true); }
+}
+
 function appendLogs(entries) {
   const box = logBox();
-  const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 5;
+  const atBottom = LOG_FOLLOW;
   for (const e of entries) {
     const cls = e.msg.includes("[AUTO-RESTART]") ? "ar" : e.level;
     box.append(el("div", { class: cls }, `${e.time} ${e.level.padEnd(7)} ${e.src}: ${e.msg}`));
@@ -452,6 +481,10 @@ async function boot() {
   };
   collapse("sysToggle", "sysPanel", "ui.sysCollapsed");
   collapse("logToggle", "logPanel", "ui.logCollapsed");
+  document.getElementById("logFollow").onclick = () => setFollow(!LOG_FOLLOW);
+  document.getElementById("logCopy").onclick = copyLogs;
+  document.getElementById("logClear").onclick = () => { logBox().replaceChildren(); };
+  setFollow(LOG_FOLLOW);
   collapse("schedToggle", "schedPanel", "ui.schedCollapsed");
   collapse("filesToggle", "filesPanel", "ui.filesCollapsed");
   buildFileExplorer();

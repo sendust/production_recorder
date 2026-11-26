@@ -110,9 +110,13 @@ function lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch
 function pickDir(start, onPick) {
   const list = el("div", { style: "display:grid;gap:2px;max-height:50vh;overflow:auto" });
   const cur = el("input", { type: "text", style: "width:100%", value: start || "/" });
+  const wstat = el("div", { class: "wstat" });
   const load = async (p) => {
     try {
-      const r = await api("GET", `/api/v1/fs/browse?path=${encodeURIComponent(p)}`);
+      wstat.className = "wstat"; wstat.textContent = "쓰기 확인 중…";
+      const r = await api("GET", `/api/v1/fs/browse?path=${encodeURIComponent(p)}&check_write=true`);
+      wstat.className = "wstat " + (r.writable ? "ok" : "bad");
+      wstat.textContent = r.writable ? "✓ 쓰기 가능" : `✗ 쓰기 불가: ${r.write_error || "권한 없음"}`;
       cur.value = r.path; list.innerHTML = "";
       if (r.parent !== null) list.append(el("button", { class: "small", style: "text-align:left", onclick: () => load(r.parent) }, "⬆ .."));
       for (const d of r.dirs) list.append(el("button", { class: "small", style: "text-align:left",
@@ -120,7 +124,7 @@ function pickDir(start, onPick) {
     } catch (e) { toast(e.message, true); }
   };
   cur.addEventListener("change", () => load(cur.value));
-  modal("폴더 선택", el("div", { style: "display:grid;gap:8px" }, cur, list), [
+  modal("폴더 선택", el("div", { style: "display:grid;gap:8px" }, cur, wstat, list), [
     { label: "취소" }, { label: "선택", cls: "primary", action: () => onPick(cur.value) }]);
   load(start || "/");
 }

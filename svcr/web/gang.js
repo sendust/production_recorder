@@ -22,7 +22,11 @@ function hostSys(h) {
   (s.gpus || []).forEach((g, i) => kids.push(bar(`GPU${i}`, g.util, `${(g.util ?? 0).toFixed(0)}% / ENC ${(g.enc ?? 0).toFixed(0)}%`)));
   for (const d of s.disks || []) {
     const used = d.total ? (1 - d.free / d.total) * 100 : 0;
-    kids.push(bar(d.paths.join(","), used, `${fmt.bytes(d.free)} 남음${d.est_sec ? " · " + fmt.longDur(d.est_sec) : ""}`));
+    const roles = (d.roles || []).map(r => r === "rec" ? "REC" : "TARGET");
+    const lbl = el("span", { class: "dlabel", title: d.paths.join("\n") },
+      ...roles.map(r => el("span", { class: "role " + r.toLowerCase() }, r)),
+      el("span", { class: "mono dpath" }, d.paths.join(", ")));
+    kids.push(bar(lbl, used, `${fmt.bytes(d.free)} 남음${d.est_sec ? " · " + fmt.longDur(d.est_sec) : ""}`));
   }
   return el("div", { class: "mini" }, ...kids);
 }
@@ -193,42 +197,63 @@ function pickTargetPath() {
   const cur = el("input", { type: "text", style: "width:100%" });
   const list = el("div", { style: "display:grid;gap:2px;max-height:45vh;overflow:auto;margin-top:6px" });
   const firstCh = HOSTS.find(h => h.id === hostSel.value)?.channels[0];
+  const wstat = el("div", { class: "wstat" });
+  let curWritable = false;
+  const browse = (hostId, path) =>
+    api("GET", `/api/v1/gang/browse?host=${encodeURIComponent(hostId)}&path=${encodeURIComponent(path)}&check_write=true`);
   const load = async (path) => {
     list.replaceChildren(el("div", { class: "muted" }, "불러오는 중…"));
+    wstat.className = "wstat"; wstat.textContent = "쓰기 확인 중…"; curWritable = false;
     try {
-      const r = await api("GET", `/api/v1/gang/browse?host=${encodeURIComponent(hostSel.value)}&path=${encodeURIComponent(path)}`);
+      const r = await browse(hostSel.value, path);
       cur.value = r.path;
+      curWritable = !!r.writable;
+      wstat.className = "wstat " + (r.writable ? "ok" : "bad");
+      wstat.textContent = r.writable ? "✓ 쓰기 가능 (기준 호스트에서 테스트 파일 생성/삭제 성공)"
+        : `✗ 쓰기 불가: ${r.write_error || "권한 없음"}`;
       list.replaceChildren();
       if (r.parent !== null) list.append(el("button", { class: "small", style: "text-align:left", onclick: () => load(r.parent) }, "⬆ .."));
       for (const d of r.dirs) list.append(el("button", { class: "small", style: "text-align:left",
         onclick: () => load((r.path === "/" ? "" : r.path) + "/" + d) }, "📁 " + d));
       if (!r.dirs.length) list.append(el("div", { class: "muted" }, "(하위 폴더 없음)"));
-    } catch (e) { list.replaceChildren(el("div", { class: "err-box" }, e.message)); }
+    } catch (e) {
+      list.replaceChildren(el("div", { class: "err-box" }, e.message));
+      wstat.className = "wstat bad"; wstat.textContent = "✗ 폴더를 열 수 없습니다";
+    }
   };
   hostSel.addEventListener("change", () => load(cur.value || "/"));
   cur.addEventListener("change", () => load(cur.value));
   modal("target path 일괄 변경", el("div", { style: "display:grid;gap:8px" },
     el("div", { class: "muted" }, "기준 호스트에서 폴더를 찾아 고르면, 그 경로가 아래 대상 채널 모두에 적용됩니다."),
     el("label", { class: "f" }, "기준 호스트", hostSel),
-    el("label", { class: "f" }, "경로", cur), list,
+    el("label", { class: "f" }, "경로", cur), wstat, list,
     el("div", {}, "적용 대상: ", el("b", {}, sc.label))), [
     { label: "취소" },
     { label: "이 경로로 일괄 변경", cls: "primary", action: async () => {
       const path = cur.value.trim();
       if (!path.startsWith("/")) { toast("절대 경로를 고르세요", true); return true; }
-      await send("set_target_path", path, sc.list);
-      // check that the folder exists on every target host
+      if (!curWritable) { toast("기준 호스트에서 쓰기할 수 없는 경로입니다", true); return true; }
+      // test the folder on every target host first; apply only where it exists and is writable
       const hostIds = [...new Set(sc.list.map(t => t.host))];
-      const missing = [];
+      const bad = {};
       await Promise.all(hostIds.map(async id => {
-        try { await api("GET", `/api/v1/gang/browse?host=${encodeURIComponent(id)}&path=${encodeURIComponent(path)}`); }
-        catch (e) { missing.push(HOSTS.find(h => h.id === id)?.label || id); }
+        try {
+          const r = await browse(id, path);
+          if (!r.writable) bad[id] = `쓰기 불가 (${r.write_error || "권한 없음"})`;
+        } catch (e) { bad[id] = "폴더 없음/접속 불가"; }
       }));
-      if (missing.length) {
+      const okList = sc.list.filter(t => !bad[t.host]);
+      if (okList.length) await send("set_target_path", path, okList);
+      const label = id => HOSTS.find(h => h.id === id)?.label || id;
+      if (Object.keys(bad).length) {
         document.getElementById("result").replaceChildren(el("div", { class: "err-box" },
-          `경로가 적용되었지만 다음 호스트에는 '${path}' 폴더가 없습니다: ${missing.join(", ")}\n` +
-          "전송이 실패하지 않도록 해당 호스트에서 폴더(마운트)를 확인하세요."));
-      } else toast(`target path → ${path} (${sc.label})`);
+          `target path '${path}' 를 ${okList.length}채널에 적용했습니다.\n` +
+          "다음 호스트는 그 폴더에 쓸 수 없어 제외했습니다 (마운트/권한 확인 필요):\n" +
+          Object.entries(bad).map(([id, why]) => ` - ${label(id)}: ${why}`).join("\n")));
+      } else {
+        document.getElementById("result").replaceChildren();
+        toast(`target path → ${path} (${sc.label}, 모든 호스트 쓰기 확인)`);
+      }
     } }]);
   load(firstCh && firstCh.target_path ? firstCh.target_path : "/");
 }

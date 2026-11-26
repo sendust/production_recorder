@@ -38,7 +38,11 @@
     <div class="bd" id="filesBody"></div>
   </section>
   <section class="panel" id="logPanel" style="margin-top:12px">
-    <div class="hd">로그 <span class="grow"></span><button class="small" id="logToggle">접기</button></div>
+    <div class="hd">로그 <span class="grow"></span>
+      <button class="small" id="logFollow" title="새 로그가 오면 항상 맨 아래로 스크롤">FOLLOW ON</button>
+      <button class="small" id="logCopy" title="화면의 로그 전체를 클립보드로 복사">COPY</button>
+      <button class="small" id="logClear" title="화면에서만 지움 (서버 로그 파일은 그대로)">지우기</button>
+      <button class="small" id="logToggle">접기</button></div>
     <div class="bd"><div class="log" id="log"></div></div>
   </section>
 </main>

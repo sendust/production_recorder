@@ -189,7 +189,19 @@ class FileManager:
 
     # ------------------------------------------------------------------ browse (folders only)
     @staticmethod
-    def browse_dirs(path: str) -> dict:
+    def write_test(path: str) -> tuple:
+        """Really create and delete a file: os.access() is meaningless for root on NFS
+        (root_squash) and does not catch every read-only mount."""
+        import tempfile
+        try:
+            with tempfile.NamedTemporaryFile(dir=path, prefix=".svcr_wtest_"):
+                pass
+            return True, ""
+        except OSError as e:
+            return False, e.strerror or str(e)
+
+    @staticmethod
+    def browse_dirs(path: str, check_write: bool = False) -> dict:
         """Folder picker for any path (used by settings and the gang target-path picker)."""
         path = os.path.abspath(path or "/")
         try:
@@ -197,4 +209,7 @@ class FileManager:
                           and not e.name.startswith("."))
         except OSError as e:
             raise FileError(str(e))
-        return {"path": path, "parent": os.path.dirname(path) if path != "/" else None, "dirs": dirs}
+        out = {"path": path, "parent": os.path.dirname(path) if path != "/" else None, "dirs": dirs}
+        if check_write:
+            out["writable"], out["write_error"] = FileManager.write_test(path)
+        return out
