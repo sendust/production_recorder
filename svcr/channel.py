@@ -304,6 +304,8 @@ class Channel(threading.Thread):
             if not segmented:
                 self._file_opened(out)
         self._set_state("STARTING", f"{mode}{' (TEST)' if test else ''}")
+        if mode == "record":
+            self.log.info("[%s] ffmpeg command: %s", self.name_, self.proc.command_line())
         self.log.info("[%s] ffmpeg started pid=%s mode=%s test=%s preview=%s", self.name_,
                       self.proc.pid, mode, test, preview.vcodec if preview else "off")
 

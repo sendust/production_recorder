@@ -81,8 +81,13 @@ class SysPanel {
     const series = (f, color) => ({ pts: H.map(h => [h.t, f(h)]), color });
 
     let t = this.tile("cpu");
-    this.setText(t, "CPU", `${s.cores || "?"} cores · load ${s.load ? s.load.toFixed(1) : "-"}`, `${s.cpu.toFixed(0)}%`);
-    this.draw(t.body, [series(h => h.cpu, SYS_COLORS.cpu)], 100, tStart, tEnd, [s.cpu / 100]);
+    const cores = s.percpu || [];
+    const busiest = cores.length ? Math.max(...cores) : 0;
+    this.setText(t, "CPU", `${s.cores || "?"} cores · load ${s.load ? s.load.toFixed(1) : "-"}`,
+      `${s.cpu.toFixed(0)}%${cores.length ? `  (최대 코어 ${busiest.toFixed(0)}%)` : ""}`);
+    // per-core usage as vertical bars behind the total-CPU time line
+    this.draw(t.body, [series(h => h.cpu, SYS_COLORS.cpu)], 100, tStart, tEnd, [s.cpu / 100], null,
+      cores.length ? cores : null);
 
     t = this.tile("mem");
     this.setText(t, "RAM", `${fmt.bytes(s.mem_total)}`, `${s.mem.toFixed(0)}%  ${fmt.bytes(s.mem_used)} 사용`);
@@ -127,7 +132,7 @@ class SysPanel {
   }
 
   // series: [{pts: [[t, v]], color}], values in [0, max]; bars: fractions 0..1
-  draw(cv, series, max, tStart, tEnd, bars, barColors) {
+  draw(cv, series, max, tStart, tEnd, bars, barColors, cores) {
     const dpr = window.devicePixelRatio || 1;
     const w = cv.clientWidth, h = cv.clientHeight;
     if (!w || !h) return;
@@ -139,7 +144,16 @@ class SysPanel {
     c.clearRect(0, 0, w, h);
     c.fillStyle = "#0b0e12"; c.fillRect(0, 0, w, h);
     const showBar = this.mode !== "graph", showGraph = this.mode !== "bar" && !this.compact;
-    if (showBar) {
+    if (showBar && cores) {
+      // one thin vertical bar per core; colour turns amber/red for hot cores
+      const n = cores.length, bw = w / n, gap = bw > 4 ? 1 : 0;
+      cores.forEach((v, i) => {
+        const frac = Math.max(0, Math.min(1, v / 100));
+        const col = v >= 90 ? "#e5343b" : v >= 70 ? "#f0a020" : SYS_COLORS.cpu;
+        c.fillStyle = col + (showGraph ? "66" : "cc");
+        c.fillRect(i * bw, h - frac * h, Math.max(1, bw - gap), frac * h);
+      });
+    } else if (showBar) {
       const colors = barColors || series.map(s => s.color);
       const bh = h / bars.length;
       bars.forEach((b, i) => {

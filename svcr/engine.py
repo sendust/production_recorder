@@ -109,6 +109,8 @@ class Engine:
         self.scheduler = Scheduler(self, os.path.join(base_dir, "schedule.json"))
         self.gang = GangController(self)
         self.osc = OscServer(self)
+        from .files import FileManager
+        self.files = FileManager(self)
         self.config.on_change(self._on_config_change)
 
     # ------------------------------------------------------------------ context for channels
@@ -256,7 +258,8 @@ class Engine:
         """Small status document used by gang controllers and simple clients."""
         chans = [{k: s.get(k) for k in ("id", "name", "state", "reason", "record", "monitor", "test",
                                          "transfer", "transfer_allowed", "codec", "codec_label",
-                                         "target_path", "rec_started", "rec_elapsed", "current_file")}
+                                         "target_path", "rec_started", "rec_elapsed", "current_file",
+                                         "tag", "session_tag", "owner")}
                  for s in self.channels_snapshot()]
         sysi = self.sysinfo.summary()
         return {"host": {"name": self.host_name, "version": VERSION}, "channels": chans,

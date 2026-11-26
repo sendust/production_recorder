@@ -19,6 +19,7 @@ from . import transfer as transfer_mod
 from .codecs import PRORES_PROFILES, codec_catalog
 from .config import ConfigError
 from .devices import list_decklink
+from .files import FileError, FileManager
 from .engine import ALL_ACTIONS, VERSION
 from .mediamtx import yaml_snippet
 from .osc import short_state
@@ -179,13 +180,43 @@ def create_app(engine) -> FastAPI:
 
     @app.get("/api/v1/fs/browse", tags=["config"])
     def browse(path: str = "/"):
-        path = os.path.abspath(path or "/")
         try:
-            dirs = sorted(e.name for e in os.scandir(path) if e.is_dir(follow_symlinks=True)
-                          and not e.name.startswith("."))
+            return FileManager.browse_dirs(path)
+        except FileError as e:
+            raise HTTPException(e.status, str(e))
+
+    # ------------------------------------------------------------------ file manager (rec_path)
+    def _files(fn, *a):
+        try:
+            return fn(*a)
+        except FileError as e:
+            raise HTTPException(e.status, str(e))
         except OSError as e:
             raise HTTPException(400, str(e))
-        return {"path": path, "parent": os.path.dirname(path) if path != "/" else None, "dirs": dirs}
+
+    @app.get("/api/v1/files/roots", tags=["files"])
+    def file_roots():
+        return engine.files.roots()
+
+    @app.get("/api/v1/files/list", tags=["files"])
+    def file_list(path: str):
+        return _files(engine.files.list, path)
+
+    @app.post("/api/v1/files/mkdir", tags=["files"])
+    def file_mkdir(body: dict = Body(...)):
+        return {"path": _files(engine.files.mkdir, body.get("path", ""), body.get("name", ""))}
+
+    @app.post("/api/v1/files/rename", tags=["files"])
+    def file_rename(body: dict = Body(...)):
+        return {"path": _files(engine.files.rename, body.get("path", ""), body.get("new_name", ""))}
+
+    @app.post("/api/v1/files/move", tags=["files"])
+    def file_move(body: dict = Body(...)):
+        return {"results": _files(engine.files.move, list(body.get("paths") or []), body.get("dest", ""))}
+
+    @app.post("/api/v1/files/delete", tags=["files"])
+    def file_delete(body: dict = Body(...)):
+        return {"results": _files(engine.files.delete, list(body.get("paths") or []))}
 
     @app.get("/api/v1/mediamtx/yaml", tags=["config"])
     def mediamtx_yaml():
@@ -257,6 +288,16 @@ def create_app(engine) -> FastAPI:
     def gang_command(body: GangCommand):
         _check_action(body.action)
         return {"results": engine.gang.command(body.targets, body.action, body.value)}
+
+    @app.get("/api/v1/gang/browse", tags=["gang"])
+    def gang_browse(host: str, path: str = "/"):
+        """Browse folders on a registered host (reference host for target-path picking)."""
+        try:
+            return engine.gang.browse(host, path)
+        except KeyError:
+            raise HTTPException(404, "no such host")
+        except Exception as e:
+            raise HTTPException(502, f"browse failed: {e}")
 
     @app.get("/api/v1/gang/probe", tags=["gang"])
     def gang_probe(url: str):

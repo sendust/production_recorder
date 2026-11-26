@@ -4,7 +4,10 @@
 const SEL = new Set(lsGet("gang.sel", []));   // "hostId|channelId"
 let HOSTS = [], GCFG = { hosts: [] };
 const key = (h, c) => `${h}|${c}`;
-const saveSel = () => { lsSet("gang.sel", [...SEL]); document.getElementById("selCount").textContent = `선택 ${SEL.size}채널`; };
+const saveSel = () => {
+  lsSet("gang.sel", [...SEL]); document.getElementById("selCount").textContent = `선택 ${SEL.size}채널`;
+  if (typeof updateScopeNote === "function") updateScopeNote();
+};
 
 function bar(label, pct, text) {
   pct = Math.max(0, Math.min(100, pct || 0));
@@ -39,6 +42,9 @@ function tile(h, c) {
       el("span", { class: c.monitor ? "on" : "" }, "입력확인"),
       el("span", { class: c.test ? "on" : "" }, "TEST"),
       el("span", { class: c.transfer && c.transfer_allowed ? "on" : "" }, c.transfer_allowed ? "전송" : "전송불가")),
+    el("div", { style: "font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap",
+      title: c.tag || "" }, "태그: ", el("b", {}, c.tag || "-"),
+      rec && c.session_tag && c.session_tag !== c.tag ? el("span", { class: "muted" }, ` (녹화: ${c.session_tag})`) : null),
     el("div", { class: "muted mono", style: "font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap",
       title: c.target_path || "" }, `→ ${c.target_path || "-"}`),
     c.reason ? el("div", { style: "font-size:11px;color:var(--warn)" }, c.reason) : null);
@@ -73,8 +79,21 @@ function targets() {
     .filter(t => HOSTS.some(h => h.id === t.host));
 }
 
-async function send(action, value) {
+// target path / tag: the selected channels, or every registered channel when nothing is selected
+function scopeTargets() {
   const t = targets();
+  if (t.length) return { list: t, label: `선택한 ${t.length}채널` };
+  const all = HOSTS.flatMap(h => h.channels.map(c => ({ host: h.id, channel: c.id })));
+  return { list: all, label: `모든 호스트의 전체 ${all.length}채널` };
+}
+
+function updateScopeNote() {
+  const n = document.getElementById("scopeNote");
+  if (n) n.textContent = `적용 대상: ${scopeTargets().label}`;
+}
+
+async function send(action, value, list) {
+  const t = list || targets();
   if (!t.length) return toast("선택된 채널이 없습니다", true);
   const res = document.getElementById("result");
   try {
@@ -144,15 +163,72 @@ async function removeHost(id) {
   const r = await api("GET", "/api/v1/gang");
   HOSTS = r.hosts; GCFG = r.config;
   saveSel(); render();
-  subscribe(["gang"], { gang: hosts => { HOSTS = hosts; render(); } });
+  subscribe(["gang"], { gang: hosts => { HOSTS = hosts; render(); updateScopeNote(); } });
   setInterval(async () => { try { GCFG = (await api("GET", "/api/v1/gang")).config; } catch { /* ignore */ } }, 10000);
   document.getElementById("addHost").onclick = () => hostDialog(null);
   document.getElementById("selAll").onclick = () => { HOSTS.forEach(h => h.channels.forEach(c => SEL.add(key(h.id, c.id)))); saveSel(); render(); };
   document.getElementById("selNone").onclick = () => { SEL.clear(); saveSel(); render(); };
   for (const b of document.querySelectorAll("[data-act]")) b.onclick = () => send(b.dataset.act, null);
-  document.getElementById("applyTarget").onclick = () => {
-    const p = document.getElementById("targetPath").value.trim();
-    if (!p.startsWith("/")) return toast("절대 경로를 입력하세요", true);
-    send("set_target_path", p);
+  document.getElementById("pickTarget").onclick = pickTargetPath;
+  document.getElementById("applyTag").onclick = async () => {
+    const tag = document.getElementById("tagInput").value.trim();
+    const sc = scopeTargets();
+    if (!sc.list.length) return toast("등록된 채널이 없습니다", true);
+    await send("set_tag", tag, sc.list);
+    toast(`태그 ${tag ? `'${tag}'` : "삭제"} → ${sc.label} (다음 녹화부터 적용)`);
   };
+  document.getElementById("tagInput").addEventListener("keydown", e => { if (e.key === "Enter") document.getElementById("applyTag").click(); });
+  updateScopeNote();
 })();
+
+// ---------------------------------------------------------------- target path picker
+// Browse folders on one reference host, then apply the chosen path to the target channels
+// on every host. Afterwards each target host is checked for the folder (warn if missing).
+function pickTargetPath() {
+  const online = HOSTS.filter(h => h.online);
+  if (!online.length) return toast("온라인 호스트가 없습니다", true);
+  const sc = scopeTargets();
+  if (!sc.list.length) return toast("등록된 채널이 없습니다", true);
+  const hostSel = el("select", {}, ...online.map(h => el("option", { value: h.id }, `${h.label} (${h.url})`)));
+  const cur = el("input", { type: "text", style: "width:100%" });
+  const list = el("div", { style: "display:grid;gap:2px;max-height:45vh;overflow:auto;margin-top:6px" });
+  const firstCh = HOSTS.find(h => h.id === hostSel.value)?.channels[0];
+  const load = async (path) => {
+    list.replaceChildren(el("div", { class: "muted" }, "불러오는 중…"));
+    try {
+      const r = await api("GET", `/api/v1/gang/browse?host=${encodeURIComponent(hostSel.value)}&path=${encodeURIComponent(path)}`);
+      cur.value = r.path;
+      list.replaceChildren();
+      if (r.parent !== null) list.append(el("button", { class: "small", style: "text-align:left", onclick: () => load(r.parent) }, "⬆ .."));
+      for (const d of r.dirs) list.append(el("button", { class: "small", style: "text-align:left",
+        onclick: () => load((r.path === "/" ? "" : r.path) + "/" + d) }, "📁 " + d));
+      if (!r.dirs.length) list.append(el("div", { class: "muted" }, "(하위 폴더 없음)"));
+    } catch (e) { list.replaceChildren(el("div", { class: "err-box" }, e.message)); }
+  };
+  hostSel.addEventListener("change", () => load(cur.value || "/"));
+  cur.addEventListener("change", () => load(cur.value));
+  modal("target path 일괄 변경", el("div", { style: "display:grid;gap:8px" },
+    el("div", { class: "muted" }, "기준 호스트에서 폴더를 찾아 고르면, 그 경로가 아래 대상 채널 모두에 적용됩니다."),
+    el("label", { class: "f" }, "기준 호스트", hostSel),
+    el("label", { class: "f" }, "경로", cur), list,
+    el("div", {}, "적용 대상: ", el("b", {}, sc.label))), [
+    { label: "취소" },
+    { label: "이 경로로 일괄 변경", cls: "primary", action: async () => {
+      const path = cur.value.trim();
+      if (!path.startsWith("/")) { toast("절대 경로를 고르세요", true); return true; }
+      await send("set_target_path", path, sc.list);
+      // check that the folder exists on every target host
+      const hostIds = [...new Set(sc.list.map(t => t.host))];
+      const missing = [];
+      await Promise.all(hostIds.map(async id => {
+        try { await api("GET", `/api/v1/gang/browse?host=${encodeURIComponent(id)}&path=${encodeURIComponent(path)}`); }
+        catch (e) { missing.push(HOSTS.find(h => h.id === id)?.label || id); }
+      }));
+      if (missing.length) {
+        document.getElementById("result").replaceChildren(el("div", { class: "err-box" },
+          `경로가 적용되었지만 다음 호스트에는 '${path}' 폴더가 없습니다: ${missing.join(", ")}\n` +
+          "전송이 실패하지 않도록 해당 호스트에서 폴더(마운트)를 확인하세요."));
+      } else toast(`target path → ${path} (${sc.label})`);
+    } }]);
+  load(firstCh && firstCh.target_path ? firstCh.target_path : "/");
+}

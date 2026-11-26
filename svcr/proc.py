@@ -36,7 +36,7 @@ class FFmpegProcess:
 
     # ------------------------------------------------------------------ lifecycle
     def start(self) -> None:
-        self.log.info("[%s] exec: %s", self.name, " ".join(_q(c) for c in self.cmd))
+        self.log.info("[%s] exec: %s", self.name, self.command_line())
         self.proc = subprocess.Popen(
             self.cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             start_new_session=True,  # Ctrl+C on the server must not hit ffmpeg directly
@@ -46,6 +46,9 @@ class FFmpegProcess:
             t = threading.Thread(target=target, name=f"{self.name}-{label}", daemon=True)
             t.start()
             self._threads.append(t)
+
+    def command_line(self) -> str:
+        return " ".join(_q(c) for c in self.cmd)
 
     def alive(self) -> bool:
         return self.proc is not None and self.proc.poll() is None

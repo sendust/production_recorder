@@ -13,7 +13,7 @@
   <span class="clock" id="clock"></span>
   <span class="grow"></span>
   <button class="primary" id="addHost">+ 호스트 등록</button>
-  <nav><a href="/">녹화</a><a href="/settings">설정</a></nav>
+  <nav><a href="/">녹화</a><a href="/settings" target="svcr_settings">설정</a></nav>
 </header>
 <main>
   <section class="panel">
@@ -33,9 +33,13 @@
       <span class="sep"></span>
       <button data-act="test_on">TEST ON</button>
       <button data-act="test_off">TEST OFF</button>
+    </div>
+    <div class="bd toolbar" style="border-top:1px solid var(--line)">
+      <button id="pickTarget">📁 target path 일괄 변경…</button>
       <span class="sep"></span>
-      <input type="text" id="targetPath" placeholder="target path (예: /mnt/nas/2026)" style="width:260px">
-      <button id="applyTarget">target path 일괄 변경</button>
+      <input type="text" id="tagInput" placeholder="파일명 태그 (비우면 태그 삭제)" maxlength="50" style="width:260px">
+      <button id="applyTag">태그 일괄 적용</button>
+      <span class="muted" id="scopeNote"></span>
     </div>
   </section>
   <div id="result"></div>

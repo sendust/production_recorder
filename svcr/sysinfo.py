@@ -112,6 +112,7 @@ class SysMonitor(threading.Thread):
     def run(self) -> None:
         self.gpu.start()
         psutil.cpu_percent(None)
+        psutil.cpu_percent(None, percpu=True)
         prev_net, prev_t = psutil.net_io_counters(pernic=True), time.monotonic()
         nic_stats, nic_ips, nic_refresh = {}, {}, 0.0
         while not self._halt.wait(self.interval):
@@ -136,7 +137,8 @@ class SysMonitor(threading.Thread):
                 vm = psutil.virtual_memory()
                 gpus = [dict(g) for _, g in sorted(self.gpu.latest.items())
                         if time.time() - g["ts"] < 10]
-                sample = {"t": time.time(), "cpu": psutil.cpu_percent(None), "mem": vm.percent,
+                sample = {"t": time.time(), "cpu": psutil.cpu_percent(None),
+                          "percpu": psutil.cpu_percent(None, percpu=True), "mem": vm.percent,
                           "mem_used": vm.total - vm.available, "mem_total": vm.total,
                           "load": os.getloadavg()[0], "cores": psutil.cpu_count(),
                           "gpus": gpus, "nics": nics}

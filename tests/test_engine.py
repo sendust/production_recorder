@@ -178,3 +178,37 @@ def test_batch_mode_timing(engine, mode):
         assert 1.3 < gap < 2.5 and res[1]["delay"] == 1.5
     else:
         assert gap < 0.3 and seen[2] - t0 < 0.3
+
+
+def test_file_manager_rules(engine, tmp_path):
+    from svcr.files import FileError
+    eng, rec, _ = engine
+    fm = eng.files
+    rec.mkdir(exist_ok=True)
+    old = rec / "old.mxf"
+    old.write_bytes(b"x" * 10)
+    os.utime(old, (time.time() - 60, time.time() - 60))
+    live = rec / "live.mxf"
+    live.write_bytes(b"y")                                  # mtime = now -> "recording"
+    listing = {e["name"]: e for e in fm.list(str(rec))["entries"]}
+    assert listing["live.mxf"]["recording"] and not listing["old.mxf"]["recording"]
+    # outside the recording roots / root itself / traversal
+    for bad in ("/etc", str(tmp_path), str(rec) + "/../"):
+        with pytest.raises(FileError):
+            fm.list(bad)
+    with pytest.raises(FileError):
+        fm.rename(str(rec), "x")
+    with pytest.raises(FileError):
+        fm.mkdir(str(rec), "../escape")
+    # recording file is protected
+    with pytest.raises(FileError, match="기록 중"):
+        fm.rename(str(live), "z.mxf")
+    assert not fm.delete([str(live)])[0]["ok"]
+    # mkdir / rename / move / delete
+    sub = fm.mkdir(str(rec), "2026-11-26")
+    new = fm.rename(str(old), "renamed.mxf")
+    r = fm.move([new], sub)
+    assert r[0]["ok"] and os.path.exists(os.path.join(sub, "renamed.mxf"))
+    assert not fm.delete([sub])[0]["ok"]                    # not empty
+    assert fm.delete([os.path.join(sub, "renamed.mxf"), sub]) == [
+        {"path": os.path.join(sub, "renamed.mxf"), "ok": True}, {"path": sub, "ok": True}]

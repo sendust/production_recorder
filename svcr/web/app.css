@@ -192,3 +192,20 @@ table.sched tr.completed td, table.sched tr.disabled td { color: var(--muted); }
 .st-active { color: #ff6b6b; font-weight: 700; }
 .st-upcoming { color: #4fc3f7; }
 .sched-wrap { overflow-x: auto; }
+
+/* ---------------- file explorer ---------------- */
+.fx-crumb a { color: var(--text); }
+.fx-crumb a:hover { color: var(--accent); }
+.fx-wrap { max-height: 420px; overflow: auto; margin-top: 8px; border: 1px solid var(--line); border-radius: 6px; }
+table.fx { width: 100%; border-collapse: collapse; }
+table.fx th { position: sticky; top: 0; background: var(--panel2); color: var(--muted); font-size: 12px;
+  text-align: left; padding: 5px 6px; cursor: pointer; user-select: none; z-index: 1; }
+table.fx td { padding: 4px 6px; border-top: 1px solid var(--line); white-space: nowrap; }
+table.fx td.nm { white-space: normal; word-break: break-all; }
+table.fx td.num { text-align: right; }
+table.fx td.err { color: #ff6b6b; }
+table.fx tr.sel td { background: #1d2a40; }
+table.fx tr.rec td { background: #3a1216; }
+table.fx tr:hover td { background: #222833; }
+.fx-rec { color: #ff5b61; font-weight: 700; animation: blink 1.2s infinite; }
+.fx-busy { color: var(--warn); font-weight: 600; }

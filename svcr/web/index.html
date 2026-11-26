@@ -17,7 +17,7 @@
   <button id="stopAll">STOP ALL</button>
   <button id="monAll" title="모든 채널 입력확인 켜기">입력확인 ALL</button>
   <button id="monNone" title="모든 채널 입력확인 끄기">입력확인 OFF</button>
-  <nav><a href="/settings">설정</a><a href="/gang">Gang</a><a href="/docs" target="_blank">API</a></nav>
+  <nav><a href="/settings" target="svcr_settings">설정</a><a href="/gang" target="svcr_gang">Gang</a><a href="/docs" target="svcr_api">API</a></nav>
 </header>
 <main>
   <section class="panel" id="sysPanel">
@@ -33,6 +33,10 @@
       <span class="grow"></span><button class="small" id="schedToggle">접기</button></div>
     <div class="bd" id="schedBody"></div>
   </section>
+  <section class="panel" id="filesPanel" style="margin-top:12px">
+    <div class="hd">파일 탐색기 (rec path) <span class="grow"></span><button class="small" id="filesToggle">접기</button></div>
+    <div class="bd" id="filesBody"></div>
+  </section>
   <section class="panel" id="logPanel" style="margin-top:12px">
     <div class="hd">로그 <span class="grow"></span><button class="small" id="logToggle">접기</button></div>
     <div class="bd"><div class="log" id="log"></div></div>
@@ -41,6 +45,7 @@
 <script src="/static/reader.js"></script>
 <script src="/static/common.js"></script>
 <script src="/static/sysinfo.js"></script>
+<script src="/static/files.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

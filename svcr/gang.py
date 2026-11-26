@@ -138,6 +138,16 @@ class GangController:
         log.info("gang %s -> %s", action, {hid: ids for hid, ids in groups.items()})
         return results
 
+    def browse(self, host_id: str, path: str) -> dict:
+        """Folder listing on a registered host (reference host for the target-path picker)."""
+        import urllib.parse
+        hosts = {h["id"]: h for h in self.engine.config.section("gang").get("hosts", [])}
+        h = hosts.get(host_id)
+        if h is None:
+            raise KeyError(host_id)
+        q = urllib.parse.urlencode({"path": path or "/"})
+        return http_json("GET", f"{h['url']}/api/v1/fs/browse?{q}", timeout=5.0)
+
     @staticmethod
     def probe(url: str) -> dict:
         url = url.rstrip("/")

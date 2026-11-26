@@ -453,6 +453,10 @@ async function boot() {
   collapse("sysToggle", "sysPanel", "ui.sysCollapsed");
   collapse("logToggle", "logPanel", "ui.logCollapsed");
   collapse("schedToggle", "schedPanel", "ui.schedCollapsed");
+  collapse("filesToggle", "filesPanel", "ui.filesCollapsed");
+  buildFileExplorer();
+  fxInit();
+  fxAutoRefresh(document.getElementById("filesPanel"));
 
   const batch = async (action, confirmMsg) => {
     if (confirmMsg && !confirm(confirmMsg)) return;

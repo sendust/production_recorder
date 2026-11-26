@@ -1,0 +1,200 @@
+"""File manager for the recording folders (rec_path of the channels).
+
+Safety rules (the server runs as root):
+- Every path is resolved (realpath) and must stay inside one of the configured rec_path
+  roots; the roots themselves cannot be renamed, moved or deleted.
+- Files that are being written (a channel's current file, mtime within RECORDING_WINDOW)
+  or read by an active transfer are "busy" and cannot be moved/renamed/deleted.
+- Moves use rename only (same filesystem), so a request never turns into a long copy.
+- Directories are deleted only when empty.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import shutil
+import time
+from typing import Dict, List, Optional
+
+log = logging.getLogger("svcr.files")
+RECORDING_WINDOW = 2.0   # seconds: mtime this recent => file is being recorded
+
+
+class FileError(Exception):
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
+
+
+def _valid_name(name: str) -> str:
+    name = (name or "").strip()
+    if not name or name in (".", "..") or "/" in name or "\x00" in name:
+        raise FileError(f"잘못된 이름: '{name}'")
+    if len(name.encode()) > 255:
+        raise FileError("이름이 너무 깁니다")
+    return name
+
+
+class FileManager:
+    def __init__(self, engine):
+        self.engine = engine
+
+    # ------------------------------------------------------------------ roots / paths
+    def roots(self) -> List[dict]:
+        out: Dict[str, dict] = {}
+        for ch in self.engine.config.get()["channels"]:
+            p = os.path.realpath(ch["rec_path"])
+            r = out.setdefault(p, {"path": p, "channels": [], "exists": os.path.isdir(p)})
+            r["channels"].append(ch["name"])
+        return sorted(out.values(), key=lambda r: r["path"])
+
+    def _resolve(self, path: str, must_exist: bool = True) -> tuple:
+        """Return (realpath, root). Raise FileError if outside every root."""
+        real = os.path.realpath(path or "/")
+        for r in self.roots():
+            root = r["path"]
+            if real == root or real.startswith(root.rstrip("/") + "/"):
+                if must_exist and not os.path.exists(real):
+                    raise FileError(f"없는 경로: {path}", 404)
+                return real, root
+        raise FileError("녹화 폴더(rec_path) 밖의 경로는 다룰 수 없습니다", 403)
+
+    def _busy_paths(self) -> set:
+        busy = set()
+        for s in self.engine.channels_snapshot():
+            if s.get("current_file"):
+                busy.add(os.path.realpath(s["current_file"]))
+        for ch_id in self.engine.resolve_ids("all"):
+            ch = self.engine.channel(ch_id)
+            xs = ch.transfer.status() if ch and ch.transfer else None
+            for j in (xs or {}).get("jobs", []):
+                if j["state"] in ("waiting", "copying", "finalizing"):
+                    busy.add(os.path.realpath(os.path.join(ch.cfg.get("rec_path", ""), j["file"])))
+        return busy
+
+    def _check_not_busy(self, real: str, busy: Optional[set] = None) -> None:
+        busy = self._busy_paths() if busy is None else busy
+        if real in busy:
+            raise FileError(f"녹화/전송 중인 파일입니다: {os.path.basename(real)}", 409)
+        try:
+            if os.path.isfile(real) and time.time() - os.path.getmtime(real) < RECORDING_WINDOW:
+                raise FileError(f"지금 기록 중인 파일입니다: {os.path.basename(real)}", 409)
+        except OSError:
+            pass
+        if os.path.isdir(real):
+            for b in busy:
+                if b.startswith(real.rstrip("/") + "/"):
+                    raise FileError(f"폴더 안에 녹화/전송 중인 파일이 있습니다: {os.path.basename(b)}", 409)
+
+    # ------------------------------------------------------------------ list
+    def list(self, path: str) -> dict:
+        real, root = self._resolve(path)
+        if not os.path.isdir(real):
+            raise FileError("폴더가 아닙니다")
+        busy = self._busy_paths()
+        now = time.time()
+        entries = []
+        with os.scandir(real) as it:
+            for e in it:
+                if e.name.startswith("."):
+                    continue
+                try:
+                    st = e.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                is_dir = e.is_dir(follow_symlinks=False)
+                full = os.path.join(real, e.name)
+                recording = (not is_dir) and (now - st.st_mtime < RECORDING_WINDOW or full in busy)
+                entries.append({"name": e.name, "type": "dir" if is_dir else "file",
+                                "size": 0 if is_dir else st.st_size, "mtime": st.st_mtime,
+                                "recording": recording, "busy": full in busy})
+        try:
+            u = shutil.disk_usage(real)
+            disk = {"free": u.free, "total": u.total}
+        except OSError:
+            disk = None
+        return {"path": real, "root": root, "parent": None if real == root else os.path.dirname(real),
+                "entries": entries, "now": now, "disk": disk}
+
+    # ------------------------------------------------------------------ mutations
+    def mkdir(self, path: str, name: str) -> str:
+        parent, _ = self._resolve(path)
+        target = os.path.join(parent, _valid_name(name))
+        self._resolve(target, must_exist=False)
+        if os.path.exists(target):
+            raise FileError("같은 이름이 이미 있습니다", 409)
+        os.mkdir(target)
+        log.info("files: mkdir %s", target)
+        return target
+
+    def rename(self, path: str, new_name: str) -> str:
+        real, root = self._resolve(path)
+        if real == root:
+            raise FileError("녹화 폴더 자체는 바꿀 수 없습니다", 403)
+        self._check_not_busy(real)
+        target = os.path.join(os.path.dirname(real), _valid_name(new_name))
+        self._resolve(target, must_exist=False)
+        if os.path.exists(target):
+            raise FileError("같은 이름이 이미 있습니다", 409)
+        os.rename(real, target)
+        log.info("files: rename %s -> %s", real, target)
+        return target
+
+    def move(self, paths: List[str], dest: str) -> List[dict]:
+        dest_real, _ = self._resolve(dest)
+        if not os.path.isdir(dest_real):
+            raise FileError("이동할 위치가 폴더가 아닙니다")
+        busy = self._busy_paths()
+        results = []
+        for p in paths:
+            try:
+                real, root = self._resolve(p)
+                if real == root:
+                    raise FileError("녹화 폴더 자체는 옮길 수 없습니다", 403)
+                if dest_real == real or dest_real.startswith(real.rstrip("/") + "/"):
+                    raise FileError("폴더를 자기 안으로 옮길 수 없습니다")
+                self._check_not_busy(real, busy)
+                target = os.path.join(dest_real, os.path.basename(real))
+                if os.path.exists(target):
+                    raise FileError(f"이동할 위치에 같은 이름이 있습니다: {os.path.basename(real)}", 409)
+                if os.stat(real).st_dev != os.stat(dest_real).st_dev:
+                    raise FileError("다른 디스크로는 이동할 수 없습니다 (전송 기능을 사용하세요)")
+                os.rename(real, target)
+                log.info("files: move %s -> %s", real, target)
+                results.append({"path": p, "ok": True, "to": target})
+            except (FileError, OSError) as e:
+                results.append({"path": p, "ok": False, "error": str(e)})
+        return results
+
+    def delete(self, paths: List[str]) -> List[dict]:
+        busy = self._busy_paths()
+        results = []
+        for p in paths:
+            try:
+                real, root = self._resolve(p)
+                if real == root:
+                    raise FileError("녹화 폴더 자체는 지울 수 없습니다", 403)
+                self._check_not_busy(real, busy)
+                if os.path.isdir(real) and not os.path.islink(real):
+                    if any(True for _ in os.scandir(real)):
+                        raise FileError(f"비어 있지 않은 폴더는 지울 수 없습니다: {os.path.basename(real)}", 409)
+                    os.rmdir(real)
+                else:
+                    os.unlink(real)
+                log.info("files: delete %s", real)
+                results.append({"path": p, "ok": True})
+            except (FileError, OSError) as e:
+                results.append({"path": p, "ok": False, "error": str(e)})
+        return results
+
+    # ------------------------------------------------------------------ browse (folders only)
+    @staticmethod
+    def browse_dirs(path: str) -> dict:
+        """Folder picker for any path (used by settings and the gang target-path picker)."""
+        path = os.path.abspath(path or "/")
+        try:
+            dirs = sorted(e.name for e in os.scandir(path) if e.is_dir(follow_symlinks=True)
+                          and not e.name.startswith("."))
+        except OSError as e:
+            raise FileError(str(e))
+        return {"path": path, "parent": os.path.dirname(path) if path != "/" else None, "dirs": dirs}
