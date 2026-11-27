@@ -430,3 +430,39 @@ def test_control_commands_log_client_ip(engine, caplog):
                    "ch1 set_tag value='x' (http, client testclient)", "ch1 wd_reset (http, client testclient)"):
         assert any(needle in m for m in msgs), (needle, msgs)
     eng.command(1, "rec_stop")
+
+
+def test_file_operations_audit_log_client_ip(engine, tmp_path, caplog):
+    """mkdir / rename / move / delete / copy / favourites are logged with the client address,
+    refused requests too."""
+    import logging
+    from fastapi.testclient import TestClient
+    from svcr.api import create_app
+    eng, rec, _ = engine
+    rec.mkdir(exist_ok=True)
+    clip = rec / "a.mxf"
+    clip.write_bytes(b"x" * 1000)
+    old = time.time() - 60
+    os.utime(clip, (old, old))
+    fav = tmp_path / "fav"
+    fav.mkdir()
+    c = TestClient(create_app(eng))
+    with caplog.at_level(logging.INFO):
+        assert c.put("/api/v1/files/favorites", json=[{"name": "F", "path": str(fav)}]).status_code == 200
+        assert c.post("/api/v1/files/mkdir", json={"path": str(rec), "name": "sub"}).status_code == 200
+        assert c.post("/api/v1/files/mkdir", json={"path": str(rec), "name": "sub"}).status_code == 409
+        assert c.post("/api/v1/files/rename", json={"path": str(clip), "new_name": "b.mxf"}).status_code == 200
+        assert c.post("/api/v1/files/move", json={"paths": [str(rec / "b.mxf")], "dest": str(rec / "sub")}).status_code == 200
+        r = c.post("/api/v1/files/copy", json={"paths": [str(rec / "sub" / "b.mxf")], "dest": str(fav)})
+        assert r.status_code == 200
+        assert wait_for(lambda: (fav / "b.mxf").exists(), 10)
+        assert wait_for(lambda: c.get("/api/v1/files/copy").json()[-1]["state"] == "done", 10)
+        assert c.post("/api/v1/files/copy/clear").status_code == 200
+        assert c.post("/api/v1/files/delete", json={"paths": [str(rec / "sub")]}).json()["results"][0]["ok"] is False
+        assert c.post("/api/v1/files/delete", json={"paths": [str(rec / "sub" / "b.mxf")]}).json()["results"][0]["ok"]
+    msgs = [r.getMessage() for r in caplog.records]
+    for needle in ("favourites set to", "files: mkdir", "mkdir 'sub'", "files: rename", "files: move",
+                   "queued (client testclient)", "done:", "cleared (client testclient)",
+                   "delete " + str(rec / "sub") + " refused", "files: delete"):
+        hits = [m for m in msgs if needle in m]
+        assert hits and all("client testclient" in m for m in hits), (needle, msgs)

@@ -23,7 +23,7 @@ import time
 from collections import deque
 from typing import Deque, Dict, List, Optional
 
-from .files import FileError
+from .files import FileError, who
 
 log = logging.getLogger("svcr.filecopy")
 CHUNK = 8 * 1024 * 1024
@@ -48,6 +48,7 @@ class CopyJob:
         self.created, self.started, self.finished = time.time(), None, None
         self.rate = 0.0
         self.cancel = threading.Event()
+        self.client = ""                    # who queued it (audit log)
 
     def as_dict(self) -> dict:
         el = (self.finished or time.time()) - self.started if self.started else 0
@@ -96,7 +97,14 @@ class FileCopier:
                         out.add(dst)
         return out
 
-    def submit(self, paths: List[str], dest: str) -> dict:
+    def submit(self, paths: List[str], dest: str, client: str = "") -> dict:
+        try:
+            return self._submit(paths, dest, client)
+        except (FileError, OSError) as e:
+            log.warning("copy of %d item(s) -> %s refused %s: %s", len(paths or []), dest, who(client), e)
+            raise
+
+    def _submit(self, paths: List[str], dest: str, client: str) -> dict:
         fm = self.engine.files
         if not paths:
             raise FileError("복사할 항목을 선택하세요")
@@ -139,33 +147,38 @@ class FileCopier:
         if total + FREE_MARGIN > free:
             raise FileError(f"여유 공간 부족: 필요 {total / 1e9:.1f} GB, 남은 공간 {free / 1e9:.1f} GB", 507)
         job = CopyJob(sources, dest_real, dirs, files)
+        job.client = client
         with self._lock:
             self.jobs.append(job)
             self._trim()
-        log.info("copy #%d queued: %d item(s), %d file(s), %.1f MB -> %s",
-                 job.id, len(sources), len(files), total / 1e6, dest_real)
+        log.info("copy #%d queued %s: %s (%d file(s), %.1f MB) -> %s", job.id, who(client),
+                 ", ".join(sources[:5]) + (" …" if len(sources) > 5 else ""), len(files),
+                 total / 1e6, dest_real)
         self._ensure_thread()
         self._wake.set()
         self._publish(force=True)
         return job.as_dict()
 
-    def cancel(self, job_id: int) -> dict:
+    def cancel(self, job_id: int, client: str = "") -> dict:
         with self._lock:
             job = next((j for j in self.jobs if j.id == job_id), None)
         if job is None:
             raise FileError("없는 복사 작업입니다", 404)
         if job.state in ("queued", "copying"):
+            log.info("copy #%d cancel requested %s (%s)", job.id, who(client), job.state)
             job.cancel.set()
             if job.state == "queued":
                 job.state, job.finished = "cancelled", time.time()
         self._publish(force=True)
         return job.as_dict()
 
-    def clear_finished(self) -> int:
+    def clear_finished(self, client: str = "") -> int:
         with self._lock:
             keep = deque(j for j in self.jobs if j.state in ("queued", "copying"))
             n = len(self.jobs) - len(keep)
             self.jobs = keep
+        if n:
+            log.info("copy list: %d finished job(s) cleared %s", n, who(client))
         self._publish(force=True)
         return n
 
@@ -204,11 +217,12 @@ class FileCopier:
                 job.state = "cancelled" if job.cancel.is_set() else "done"
             except Exception as e:     # one failing job must not kill the worker
                 job.state, job.error = "error", str(e)
-                log.warning("copy #%d failed: %s", job.id, e)
+                log.warning("copy #%d failed %s: %s", job.id, who(job.client), e)
             job.finished, job.current = time.time(), None
             if job.state == "done":
-                log.info("copy #%d done: %d file(s), %.1f MB in %.1fs -> %s", job.id, len(job.files),
-                         job.total / 1e6, job.finished - job.started, job.dest)
+                log.info("copy #%d done: %d file(s), %.1f MB in %.1fs -> %s %s", job.id,
+                         len(job.files), job.total / 1e6, job.finished - job.started, job.dest,
+                         who(job.client))
             elif job.state == "cancelled":
                 log.info("copy #%d cancelled after %d/%d file(s)", job.id, job.files_done, len(job.files))
             self._publish(force=True)

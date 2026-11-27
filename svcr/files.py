@@ -37,6 +37,11 @@ def _valid_name(name: str) -> str:
     return name
 
 
+def who(client: str) -> str:
+    """Audit suffix for file-operation log lines: which client asked."""
+    return f"(client {client or '?'})"
+
+
 class FileManager:
     def __init__(self, engine):
         self.engine = engine
@@ -137,17 +142,31 @@ class FileManager:
                 "entries": entries, "now": now, "disk": disk}
 
     # ------------------------------------------------------------------ mutations
-    def mkdir(self, path: str, name: str) -> str:
+    def mkdir(self, path: str, name: str, client: str = "") -> str:
+        try:
+            return self._mkdir(path, name, client)
+        except (FileError, OSError) as e:
+            log.warning("files: mkdir '%s' in %s refused %s: %s", name, path, who(client), e)
+            raise
+
+    def _mkdir(self, path: str, name: str, client: str) -> str:
         parent, _ = self._resolve(path)
         target = os.path.join(parent, _valid_name(name))
         self._resolve(target, must_exist=False)
         if os.path.exists(target):
             raise FileError("같은 이름이 이미 있습니다", 409)
         os.mkdir(target)
-        log.info("files: mkdir %s", target)
+        log.info("files: mkdir %s %s", target, who(client))
         return target
 
-    def rename(self, path: str, new_name: str) -> str:
+    def rename(self, path: str, new_name: str, client: str = "") -> str:
+        try:
+            return self._rename(path, new_name, client)
+        except (FileError, OSError) as e:
+            log.warning("files: rename %s -> '%s' refused %s: %s", path, new_name, who(client), e)
+            raise
+
+    def _rename(self, path: str, new_name: str, client: str) -> str:
         real, root = self._resolve(path)
         if real == root:
             raise FileError("녹화 폴더 자체는 바꿀 수 없습니다", 403)
@@ -157,13 +176,17 @@ class FileManager:
         if os.path.exists(target):
             raise FileError("같은 이름이 이미 있습니다", 409)
         os.rename(real, target)
-        log.info("files: rename %s -> %s", real, target)
+        log.info("files: rename %s -> %s %s", real, target, who(client))
         return target
 
-    def move(self, paths: List[str], dest: str) -> List[dict]:
-        dest_real, _ = self._resolve(dest)
-        if not os.path.isdir(dest_real):
-            raise FileError("이동할 위치가 폴더가 아닙니다")
+    def move(self, paths: List[str], dest: str, client: str = "") -> List[dict]:
+        try:
+            dest_real, _ = self._resolve(dest)
+            if not os.path.isdir(dest_real):
+                raise FileError("이동할 위치가 폴더가 아닙니다")
+        except FileError as e:
+            log.warning("files: move %d item(s) -> %s refused %s: %s", len(paths), dest, who(client), e)
+            raise
         busy = self._busy_paths()
         results = []
         for p in paths:
@@ -180,13 +203,14 @@ class FileManager:
                 if os.stat(real).st_dev != os.stat(dest_real).st_dev:
                     raise FileError("다른 디스크로는 이동할 수 없습니다 (전송 기능을 사용하세요)")
                 os.rename(real, target)
-                log.info("files: move %s -> %s", real, target)
+                log.info("files: move %s -> %s %s", real, target, who(client))
                 results.append({"path": p, "ok": True, "to": target})
             except (FileError, OSError) as e:
+                log.warning("files: move %s -> %s refused %s: %s", p, dest, who(client), e)
                 results.append({"path": p, "ok": False, "error": str(e)})
         return results
 
-    def delete(self, paths: List[str]) -> List[dict]:
+    def delete(self, paths: List[str], client: str = "") -> List[dict]:
         busy = self._busy_paths()
         results = []
         for p in paths:
@@ -201,9 +225,10 @@ class FileManager:
                     os.rmdir(real)
                 else:
                     os.unlink(real)
-                log.info("files: delete %s", real)
+                log.info("files: delete %s %s", real, who(client))
                 results.append({"path": p, "ok": True})
             except (FileError, OSError) as e:
+                log.warning("files: delete %s refused %s: %s", p, who(client), e)
                 results.append({"path": p, "ok": False, "error": str(e)})
         return results
 

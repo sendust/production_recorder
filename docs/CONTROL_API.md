@@ -98,6 +98,10 @@ GET /api/v1/tally?format=json -> {"1":"REC","2":"MON","3":"STOP"}
 | POST | `/api/v1/files/copy/<id>/cancel` | 복사 취소 (진행 중이던 파일만 지움) |
 | POST | `/api/v1/files/copy/clear` | 끝난 작업 목록 지우기 |
 
+파일 작업(폴더 만들기·이름 바꾸기·이동·삭제·복사 추가/완료/실패/취소·목록 지우기·즐겨찾기 변경)은 모두 감사 로그로 남습니다. 각 줄에 대상 경로와 요청한 클라이언트 IP 가 들어가고, 거부된 요청은 사유와 함께 WARNING 으로 남습니다.
+예: `files: delete /mnt/raid0/a.mxf (client 10.0.0.21)`, `copy #3 done: … -> /mnt/nas (client 10.0.0.21)`.
+재생(`files/raw`) 요청은 플레이어가 구간마다 요청을 보내므로 기록하지 않습니다.
+
 ## 4. OSC (UDP, 기본 포트 9000)
 
 | 주소 | 인자 | 동작 |

@@ -6,6 +6,7 @@ OpenAPI document: /openapi.json   interactive docs: /docs
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 from typing import Any, List, Optional, Union
@@ -19,7 +20,7 @@ from . import transfer as transfer_mod
 from .codecs import PRORES_PROFILES, codec_catalog
 from .config import ConfigError
 from .devices import list_decklink, list_formats
-from .files import FileError, FileManager
+from .files import FileError, FileManager, who
 from .engine import ALL_ACTIONS, VERSION
 from .mediamtx import yaml_snippet
 from .osc import short_state
@@ -42,6 +43,8 @@ class GangCommand(BaseModel):
     targets: List[dict]
     action: str
     value: Any = None
+
+log = logging.getLogger("svcr.api")
 
 
 def _client(request: Request) -> str:
@@ -217,15 +220,18 @@ def create_app(engine) -> FastAPI:
         return engine.files.favorites()
 
     @app.put("/api/v1/files/favorites", tags=["files"])
-    def put_file_favorites(favs: List[dict] = Body(...)):
+    def put_file_favorites(request: Request, favs: List[dict] = Body(...)):
         """Replace the favourite list: [{"name": "NAS", "path": "/mnt/nas"}]."""
         def mutate(cfg):
             cfg.setdefault("files", {})["favorites"] = favs
         try:
             engine.config.update(mutate)
         except ConfigError as e:
+            log.warning("files: favourites change refused %s: %s", who(_client(request)), e)
             raise HTTPException(400, str(e))
-        return engine.files.favorites()
+        out = engine.files.favorites()
+        log.info("files: favourites set to %s %s", [f["path"] for f in out], who(_client(request)))
+        return out
 
     MEDIA_TYPES = {".mxf": "application/mxf", ".mov": "video/quicktime", ".mp4": "video/mp4",
                    ".ts": "video/mp2t", ".m2ts": "video/mp2t", ".wav": "audio/wav"}
@@ -244,16 +250,19 @@ def create_app(engine) -> FastAPI:
         return _files(engine.files.list, path)
 
     @app.post("/api/v1/files/mkdir", tags=["files"])
-    def file_mkdir(body: dict = Body(...)):
-        return {"path": _files(engine.files.mkdir, body.get("path", ""), body.get("name", ""))}
+    def file_mkdir(request: Request, body: dict = Body(...)):
+        return {"path": _files(engine.files.mkdir, body.get("path", ""), body.get("name", ""),
+                               _client(request))}
 
     @app.post("/api/v1/files/rename", tags=["files"])
-    def file_rename(body: dict = Body(...)):
-        return {"path": _files(engine.files.rename, body.get("path", ""), body.get("new_name", ""))}
+    def file_rename(request: Request, body: dict = Body(...)):
+        return {"path": _files(engine.files.rename, body.get("path", ""), body.get("new_name", ""),
+                               _client(request))}
 
     @app.post("/api/v1/files/move", tags=["files"])
-    def file_move(body: dict = Body(...)):
-        return {"results": _files(engine.files.move, list(body.get("paths") or []), body.get("dest", ""))}
+    def file_move(request: Request, body: dict = Body(...)):
+        return {"results": _files(engine.files.move, list(body.get("paths") or []), body.get("dest", ""),
+                                  _client(request))}
 
     @app.get("/api/v1/files/copy", tags=["files"])
     def file_copy_jobs():
@@ -261,22 +270,23 @@ def create_app(engine) -> FastAPI:
         return engine.copier.list()
 
     @app.post("/api/v1/files/copy", tags=["files"])
-    def file_copy(body: dict = Body(...)):
+    def file_copy(request: Request, body: dict = Body(...)):
         """Queue a copy: `{"paths": [...files or folders...], "dest": "/folder"}`.
         Never overwrites; refuses files being recorded or transferred."""
-        return _files(engine.copier.submit, list(body.get("paths") or []), body.get("dest", ""))
+        return _files(engine.copier.submit, list(body.get("paths") or []), body.get("dest", ""),
+                      _client(request))
 
     @app.post("/api/v1/files/copy/{job_id}/cancel", tags=["files"])
-    def file_copy_cancel(job_id: int):
-        return _files(engine.copier.cancel, job_id)
+    def file_copy_cancel(job_id: int, request: Request):
+        return _files(engine.copier.cancel, job_id, _client(request))
 
     @app.post("/api/v1/files/copy/clear", tags=["files"])
-    def file_copy_clear():
-        return {"cleared": engine.copier.clear_finished()}
+    def file_copy_clear(request: Request):
+        return {"cleared": engine.copier.clear_finished(_client(request))}
 
     @app.post("/api/v1/files/delete", tags=["files"])
-    def file_delete(body: dict = Body(...)):
-        return {"results": _files(engine.files.delete, list(body.get("paths") or []))}
+    def file_delete(request: Request, body: dict = Body(...)):
+        return {"results": _files(engine.files.delete, list(body.get("paths") or []), _client(request))}
 
     @app.get("/api/v1/mediamtx/yaml", tags=["config"])
     def mediamtx_yaml():
