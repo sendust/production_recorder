@@ -98,6 +98,15 @@ section.panel.collapsed > .bd { display: none; }
   color: #4fc3f7; background: rgba(79,195,247,.1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%; }
 .srcbadge.manual { border-color: #8b94a3; color: #c9ced6; background: transparent; }
 @keyframes blink { 50% { opacity: .65; } }
+/* watchdog restarted this recording: red border flashing 3 times per second until acknowledged */
+.card.wdwarn { animation: wdflash .333s steps(1, end) infinite; }
+@keyframes wdflash {
+  0% { border-color: #ff1f1f; box-shadow: 0 0 0 2px #ff1f1f, 0 0 16px #ff1f1f88; }
+  50% { border-color: var(--line); box-shadow: none; }
+}
+.wdbadge { font: 700 11px var(--mono); padding: 1px 7px; border-radius: 4px; border: 1px solid #ff1f1f;
+  background: #ff1f1f; color: #fff; white-space: nowrap; cursor: pointer; flex: none; }
+.wdbadge:hover { filter: brightness(1.15); }
 .rectime { font: 700 17px var(--mono); margin-left: auto; }
 .rectime.on { color: #ff5b61; }
 .media { display: grid; grid-template-columns: minmax(0, 1fr) 84px; background: #000; }

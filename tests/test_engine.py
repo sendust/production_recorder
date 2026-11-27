@@ -274,6 +274,11 @@ def test_slow_encoder_restart_backoff_and_reset(engine, monkeypatch):
     monkeypatch.setattr(ffcmd, "input_args", real_input)
     assert wait_for(lambda: ch.restarts == 0 and ch.snapshot()["state"] == "RECORDING", 60), ch.snapshot()
     assert ch.rt_speed and ch.rt_speed > 0.9
+    # the UI warning counter is cumulative: it stays after the backoff reset until acknowledged
+    snap = ch.snapshot()
+    assert snap["wd_restarts"] >= 2 and "slower than real time" in snap["wd_last"]["reason"]
+    assert eng.command(1, "wd_reset")["ok"]
+    assert wait_for(lambda: ch.snapshot()["wd_restarts"] == 0 and ch.snapshot()["wd_last"] is None, 5)
     eng.command(1, "rec_stop")
 
 
@@ -404,3 +409,24 @@ def test_rc_underflow_is_not_an_error_burst(tmp_path):
     time.sleep(1.0)
     assert p.recent_errors(5.0) == 3          # only the real errors count
     p.stop(1)
+
+
+def test_control_commands_log_client_ip(engine, caplog):
+    """Every control command (and a refused one) is logged with the client address."""
+    import logging
+    from fastapi.testclient import TestClient
+    from svcr.api import create_app
+    eng, _, _ = engine
+    c = TestClient(create_app(eng))      # TestClient's client address is "testclient"
+    with caplog.at_level(logging.INFO, logger="svcr.engine"):
+        assert c.post("/api/v1/channels/1/test_on").status_code == 200
+        assert c.get("/api/v1/ctl/1/monitor_on").status_code == 200
+        assert c.post("/api/v1/batch", json={"channels": [1], "action": "set_tag", "value": "x"}).status_code == 200
+        eng.command(1, "rec_start")
+        assert c.post("/api/v1/channels/1/transfer_off").status_code in (200, 409)
+        assert c.post("/api/v1/channels/1/wd_reset").status_code == 200
+    msgs = [r.getMessage() for r in caplog.records]
+    for needle in ("ch1 test_on (http, client testclient)", "ch1 monitor_on (http-get, client testclient)",
+                   "ch1 set_tag value='x' (http, client testclient)", "ch1 wd_reset (http, client testclient)"):
+        assert any(needle in m for m in msgs), (needle, msgs)
+    eng.command(1, "rec_stop")

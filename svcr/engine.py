@@ -38,7 +38,8 @@ ACTIONS = {
 TOGGLES = {"rec_toggle": "record", "monitor_toggle": "monitor", "test_toggle": "test",
            "transfer_toggle": "transfer"}
 CONFIG_ACTIONS = ("set_target_path",)
-ALL_ACTIONS = sorted(list(ACTIONS) + list(TOGGLES) + list(CONFIG_ACTIONS) + ["set_tag"])
+# acknowledge the watchdog warning of a channel (restart counter back to 0, card stops blinking)
+ALL_ACTIONS = sorted(list(ACTIONS) + list(TOGGLES) + list(CONFIG_ACTIONS) + ["set_tag", "wd_reset"])
 # actions spread over time in "delayed" batch mode (REC ALL / STOP ALL / 입력확인 ALL)
 STAGGERED = ("rec_start", "rec_stop", "rec_toggle", "monitor_on", "monitor_off", "monitor_toggle")
 
@@ -288,8 +289,20 @@ class Engine:
         return out
 
     def command(self, ch_id: int, action: str, value=None, source: str = "api",
-                delay: float = 0.0, transfer: Optional[bool] = None) -> dict:
-        """transfer: with rec_start, the transfer setting of the new recording (scheduler)."""
+                delay: float = 0.0, transfer: Optional[bool] = None, client: str = "") -> dict:
+        """transfer: with rec_start, the transfer setting of the new recording (scheduler).
+        client: IP address of the HTTP/OSC client that sent the command (logged)."""
+        r = self._command(ch_id, action, value, source, delay, transfer)
+        who = f"{source}, client {client}" if client else source
+        if r.get("ok"):
+            log.info("ch%s %s%s (%s)", ch_id, action,
+                     f" value={value!r}" if value not in (None, "") else "", who)
+        else:
+            log.warning("ch%s %s refused (%s): %s", ch_id, action, who, r.get("error"))
+        return r
+
+    def _command(self, ch_id: int, action: str, value, source: str, delay: float,
+                 transfer: Optional[bool]) -> dict:
         ch = self.channel(ch_id)
         if ch is None:
             return {"id": ch_id, "ok": False, "error": "no such channel"}
@@ -301,7 +314,11 @@ class Engine:
         elif action == "set_tag":
             kw = {"tag": str(value or "")}
         elif action == "set_target_path":
-            return self.set_target_path([ch_id], value)
+            return self.set_target_path([ch_id], value, log_it=False)
+        elif action == "wd_reset":
+            ch.submit("wd_reset")
+            self.poke()
+            return {"id": ch_id, "ok": True, "action": action}
         else:
             return {"id": ch_id, "ok": False, "error": f"unknown action '{action}'"}
         if kw.get("record") is True:
@@ -316,23 +333,22 @@ class Engine:
             return {"id": ch_id, "ok": False,
                     "error": "녹화 중에는 전송을 끌 수 없습니다 (recording in progress: transfer stays on)"}
         ch.submit("set", source=source, delay=delay, **kw)
-        log.info("ch%s %s (%s)", ch_id, action, source)
         self.poke()
         return {"id": ch_id, "ok": True, "action": action}
 
-    def batch(self, ids, action: str, value=None, source: str = "api") -> List[dict]:
+    def batch(self, ids, action: str, value=None, source: str = "api", client: str = "") -> List[dict]:
         targets = self.resolve_ids(ids)
         if action == "set_target_path":
-            return [self.set_target_path(targets, value)]
+            return [self.set_target_path(targets, value, source=source, client=client)]
         ctl = self.config.section("control")
         stagger = 0.0 if ctl.get("batch_mode", "delayed") == "synchronized" \
             else float(ctl.get("batch_stagger_ms", 300)) / 1000
         if action not in STAGGERED or stagger <= 0 or len(targets) < 2:
-            return [self.command(ch_id, action, value, source=source) for ch_id in targets]
+            return [self.command(ch_id, action, value, source=source, client=client) for ch_id in targets]
         # delayed: the first channel acts now, the others one by one. The command itself is
         # deferred (not just the ffmpeg start), so STOP ALL is staggered too and a channel
         # in input-monitor keeps its preview until its own turn.
-        out = [self.command(targets[0], action, value, source=source)]
+        out = [self.command(targets[0], action, value, source=source, client=client)]
         for i, ch_id in enumerate(targets[1:], start=1):
             ch = self.channel(ch_id)
             if ch is None:
@@ -342,13 +358,14 @@ class Engine:
                 out.append({"id": ch_id, "ok": False, "error": "transfer is disabled for this codec"})
                 continue
             t = threading.Timer(i * stagger, self.command, args=(ch_id, action, value),
-                                kwargs={"source": source})
+                                kwargs={"source": source, "client": client})
             t.daemon = True
             t.start()
             out.append({"id": ch_id, "ok": True, "action": action, "delay": round(i * stagger, 3)})
         return out
 
-    def set_target_path(self, ids: List[int], path) -> dict:
+    def set_target_path(self, ids: List[int], path, source: str = "api", client: str = "",
+                        log_it: bool = True) -> dict:
         path = str(path or "").strip()
         if path and not path.startswith("/"):
             return {"ok": False, "error": "target path must be absolute"}
@@ -361,5 +378,7 @@ class Engine:
             self.config.update(mutate)
         except ConfigError as e:
             return {"ok": False, "error": str(e)}
-        log.info("target path of channels %s set to '%s'", ids, path)
+        if log_it:
+            log.info("target path of channels %s set to '%s' (%s%s)", ids, path, source,
+                     f", client {client}" if client else "")
         return {"ok": True, "ids": ids, "target_path": path}

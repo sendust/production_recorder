@@ -53,6 +53,8 @@ class Card {
     this.timeEl = el("span", { class: "rectime" }, "--:--:--");
     this.srcEl = el("span", { class: "srcbadge" });
     this.devEl = el("span", { class: "devname" });
+    // watchdog restarts of the recording (cumulative). Click = acknowledge -> counter 0, blinking stops
+    this.wdEl = el("button", { class: "wdbadge", onclick: () => this.ackWatchdog() });
     this.video = el("video", { muted: true, autoplay: true, playsinline: true });
     this.video.muted = true;
     this.ovl = el("div", { class: "ovl" }, "입력 확인 꺼짐");
@@ -80,7 +82,7 @@ class Card {
     this.xferChk = this.check("전송", v => this.act(v ? "transfer_on" : "transfer_off"));
 
     this.node = el("div", { class: "card" },
-      el("div", { class: "hd" }, this.stateEl, this.nameEl, el("span", { class: "id" }, `#${snap.id}`), this.devEl, this.srcEl, this.timeEl),
+      el("div", { class: "hd" }, this.stateEl, this.nameEl, el("span", { class: "id" }, `#${snap.id}`), this.devEl, this.srcEl, this.wdEl, this.timeEl),
       el("div", { class: "media" }, el("div", { class: "vid" }, this.video, this.ovl, this.badge),
         el("div", { class: "mwrap" }, this.meters)),
       el("div", { class: "info" }, this.fileEl, this.statsEl, this.xferEl),
@@ -119,9 +121,25 @@ class Card {
 
   stop() { this.act("rec_stop"); }
 
+  ackWatchdog() {
+    const s = this.snap, w = s.wd_last || {};
+    const when = w.time ? new Date(w.time * 1000).toLocaleString() : "-";
+    modal(`${s.name}: 워치독 재시작 ${s.wd_restarts}회`, el("div", { style: "display:grid;gap:6px" },
+      el("div", {}, `마지막 재시작: ${when}`), el("div", { class: "muted" }, `사유: ${w.reason || "-"}`),
+      el("div", { class: "muted" }, "재시작 지점에서 녹화 파일이 나뉘었을 수 있습니다. 확인 후 경고를 해제하세요."),
+      el("div", { class: "muted" }, "자세한 내용은 카드의 로그 버튼에서 확인할 수 있습니다.")), [
+      { label: "닫기" },
+      { label: "확인 (경고 해제)", cls: "primary", action: () => this.act("wd_reset") }]);
+  }
+
   update(s) {
     this.snap = s;
-    this.node.className = `card ${s.state}`;
+    this.node.className = `card ${s.state}${s.wd_restarts ? " wdwarn" : ""}`;
+    this.wdEl.style.display = s.wd_restarts ? "" : "none";
+    this.wdEl.textContent = `⚠ 재시작 ${s.wd_restarts || 0}`;
+    this.wdEl.title = s.wd_restarts ? `워치독이 녹화를 ${s.wd_restarts}회 재시작했습니다`
+      + (s.wd_last ? `\n마지막: ${new Date(s.wd_last.time * 1000).toLocaleString()} — ${s.wd_last.reason}` : "")
+      + "\n클릭: 확인 후 경고 해제" : "";
     this.stateEl.className = `state ${s.state}`;
     this.stateEl.textContent = { RECORDING: "REC", MONITOR: "MON", STOPPED: "STOP", STARTING: "START",
       STOPPING: "STOPPING", RETRY: "RETRY", ERROR: "ERROR" }[s.state] || s.state;

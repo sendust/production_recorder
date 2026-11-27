@@ -61,7 +61,11 @@ class Channel(threading.Thread):
         self.current_file: Optional[str] = None
         self.files: collections.deque = collections.deque(maxlen=8)
         self.progress: dict = {}
-        self.restarts = 0
+        self.restarts = 0           # consecutive (backoff), reset after a stable run
+        # watchdog restarts of a recording: cumulative, kept until the operator acknowledges
+        # them (action wd_reset) - the UI shows the count and blinks the card
+        self.wd_restarts = 0
+        self.wd_last: Optional[dict] = None
         self.next_start = 0.0
         self.last_size, self.size_changed_at = -1, 0.0
         self.last_size_check = self.last_rollover = self.last_disk_check = 0.0
@@ -139,6 +143,12 @@ class Channel(threading.Thread):
             self.cfg = self.ctx.config.channel(self.id) or self.cfg
         elif cmd == "opened":
             self._file_opened(kw["path"], kw.get("gen"))
+        elif cmd == "wd_reset":
+            if self.wd_restarts:
+                self.log.info("[%s] watchdog warning acknowledged (%d restart(s))",
+                              self.name_, self.wd_restarts)
+            self.wd_restarts, self.wd_last = 0, None
+            self.ctx.poke()
         elif cmd == "shutdown":
             self.stop_evt.set()
 
@@ -355,8 +365,16 @@ class Channel(threading.Thread):
             self.ctx.nvenc.release(self.id)
             self.nvenc_held = False
 
+    def _count_wd(self, reason: str) -> None:
+        """A running recording was restarted by the watchdog (or ffmpeg died under it)."""
+        if self.mode != "record":
+            return
+        self.wd_restarts += 1
+        self.wd_last = {"time": time.time(), "reason": reason}
+
     def _on_unexpected_exit(self) -> None:
         p = self.proc
+        self._count_wd(f"ffmpeg exited (rc={p.returncode})")
         tail = list(p.tail)[-8:]
         self.log.error("[%s] ffmpeg exited unexpectedly rc=%s; last lines:\n  %s",
                        self.name_, p.returncode, "\n  ".join(tail))
@@ -381,6 +399,7 @@ class Channel(threading.Thread):
                          self.name_, reason, self.restarts, hold)
 
     def _restart(self, reason: str) -> None:
+        self._count_wd(reason)
         self._stop_proc(reason, graceful=3.0)
         self._schedule_retry(reason)
 
@@ -600,6 +619,7 @@ class Channel(threading.Thread):
             "transfer_limited": self.xfer_limited,
             "rec_started": self.rec_started, "current_file": self.current_file,
             "files": list(self.files)[:5], "restarts": self.restarts,
+            "wd_restarts": self.wd_restarts, "wd_last": self.wd_last,
             "rt_speed": None if self.rt_speed is None else round(self.rt_speed, 3),
             "slow_for": None if self.slow_since is None else round(time.monotonic() - self.slow_since, 1),
             "next_hold": self._next_hold(),

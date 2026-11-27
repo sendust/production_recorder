@@ -107,7 +107,7 @@ class GangController:
                         "sys": data.get("sys"), "channels": chans})
         return out
 
-    def command(self, targets: List[dict], action: str, value=None) -> List[dict]:
+    def command(self, targets: List[dict], action: str, value=None, client: str = "") -> List[dict]:
         hosts = {h["id"]: h for h in self.engine.config.section("gang").get("hosts", [])}
         groups = defaultdict(list)
         for t in targets:
@@ -121,7 +121,8 @@ class GangController:
             try:
                 r = http_json("POST", f"{h['url']}/api/v1/batch",
                               {"channels": ids, "action": action, "value": value,
-                               "source": f"gang:{self.engine.host_name}"}, timeout=5.0)
+                               "source": f"gang:{self.engine.host_name}"
+                                         + (f"/{client}" if client else "")}, timeout=5.0)
                 res = {"host": hid, "ok": True, "result": r}
             except urllib.error.HTTPError as e:
                 res = {"host": hid, "ok": False, "error": f"HTTP {e.code}: {e.read()[:200].decode(errors='replace')}"}
@@ -135,7 +136,8 @@ class GangController:
             t.start()
         for t in threads:
             t.join(timeout=8)
-        log.info("gang %s -> %s", action, {hid: ids for hid, ids in groups.items()})
+        log.info("gang %s -> %s (client %s)", action, {hid: ids for hid, ids in groups.items()},
+                 client or "?")
         return results
 
     def browse(self, host_id: str, path: str, check_write: bool = False) -> dict:

@@ -44,6 +44,11 @@ class GangCommand(BaseModel):
     value: Any = None
 
 
+def _client(request: Request) -> str:
+    """Address of the client that sent a control command (for the log)."""
+    return request.client.host if request.client else "?"
+
+
 def create_app(engine) -> FastAPI:
     app = FastAPI(title="SVCR multichannel recorder", version=VERSION,
                   description="Control API. Actions: " + ", ".join(ALL_ACTIONS))
@@ -128,9 +133,10 @@ def create_app(engine) -> FastAPI:
             raise HTTPException(400, f"unknown action '{action}'. valid: {ALL_ACTIONS}")
 
     @app.post("/api/v1/channels/{ch_id}/{action}", tags=["control"])
-    def channel_action(ch_id: int, action: str, body: Optional[ActionBody] = Body(None)):
+    def channel_action(ch_id: int, action: str, request: Request, body: Optional[ActionBody] = Body(None)):
         _check_action(action)
-        r = engine.command(ch_id, action, body.value if body else None, source="http")
+        r = engine.command(ch_id, action, body.value if body else None, source="http",
+                           client=_client(request))
         if not r.get("ok"):
             raise HTTPException(409 if "no such" not in r.get("error", "") else 404, r.get("error"))
         return r
@@ -142,8 +148,7 @@ def create_app(engine) -> FastAPI:
         if action not in ALL_ACTIONS:
             return PlainTextResponse(f"ERR unknown action {action}\n", status_code=400)
         ids = "all" if target == "all" else [t for t in target.split(",") if t]
-        src = f"http:{request.client.host if request.client else ''}"
-        res = engine.batch(ids, action, value, source=src)
+        res = engine.batch(ids, action, value, source="http-get", client=_client(request))
         bad = [r for r in res if not r.get("ok")]
         if not res or bad:
             msg = bad[0].get("error") if bad else "no matching channel"
@@ -151,10 +156,10 @@ def create_app(engine) -> FastAPI:
         return PlainTextResponse(f"OK {action} {target}\n")
 
     @app.post("/api/v1/batch", tags=["control"])
-    def batch(body: BatchBody):
+    def batch(body: BatchBody, request: Request):
         _check_action(body.action)
         return {"results": engine.batch(body.channels, body.action, body.value,
-                                        source=body.source or "http")}
+                                        source=body.source or "http", client=_client(request))}
 
     # ------------------------------------------------------------------ config
     @app.get("/api/v1/config", tags=["config"])
@@ -340,9 +345,10 @@ def create_app(engine) -> FastAPI:
         return engine.config.section("gang")
 
     @app.post("/api/v1/gang/command", tags=["gang"])
-    def gang_command(body: GangCommand):
+    def gang_command(body: GangCommand, request: Request):
         _check_action(body.action)
-        return {"results": engine.gang.command(body.targets, body.action, body.value)}
+        return {"results": engine.gang.command(body.targets, body.action, body.value,
+                                               client=_client(request))}
 
     @app.get("/api/v1/gang/browse", tags=["gang"])
     def gang_browse(host: str, path: str = "/", check_write: bool = False):

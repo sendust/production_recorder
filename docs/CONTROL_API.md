@@ -27,9 +27,14 @@
 | `rec_start` / `rec_stop` / `rec_toggle` | 녹화 시작/정지/토글 (`value` = 이번 녹화 파일명 태그, 선택) |
 | `monitor_on` / `monitor_off` / `monitor_toggle` | 입력확인 (녹화 안 할 때도 프리뷰/레벨미터) |
 | `test_on` / `test_off` / `test_toggle` | 테스트 신호 (컬러바+1 kHz). 녹화 중 변경은 다음 녹화부터 적용 |
-| `transfer_on` / `transfer_off` / `transfer_toggle` | target path 전송 (MOV/MP4 코덱은 거부됨) |
+| `transfer_on` / `transfer_off` / `transfer_toggle` | target path 전송 (MOV/MP4 코덱은 전송 방식이 BINARY COPY 일 때만 허용) |
 | `set_target_path` | `value` = 새 target 절대 경로 (다음 세그먼트부터 적용) |
 | `set_tag` | `value` = 기본 파일명 태그 |
+| `wd_reset` | 워치독 재시작 경고 해제 (누적 재시작 횟수 0, 카드 깜빡임 멈춤) |
+
+제어 명령은 모두 서버 로그에 보낸 쪽 IP 와 함께 남습니다. 거부된 명령도 사유와 함께 남습니다.
+예: `ch1 rec_start (http, client 10.0.0.21)`, `ch1 transfer_off refused (http, client 10.0.0.21): …`.
+OSC 는 `osc:<ip>`, gang 은 원격 서버 로그에 `gang:<host>/<브라우저 IP>` 로 남습니다.
 
 `transfer_off`(와 전송을 끄는 `transfer_toggle`)은 그 채널이 녹화 중이면 409 로 거부됩니다. 녹화 중 `transfer_on` 은 허용되고, 이미 녹화된 부분은 `recording.transfer_limit_mbps` 로 속도를 제한해 복사합니다.
 
