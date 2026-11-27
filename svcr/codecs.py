@@ -13,9 +13,13 @@ PRORES_PROFILES: Dict[str, int] = {"lt": 1, "normal": 2, "hq": 3}
 # Apple ProRes white paper, 1920x1080 29.97i (Mbps)
 PRORES_MBPS = {"lt": 102.0, "normal": 147.0, "hq": 220.0}
 
+# qmax 20: with qmax 12 hard scenes could not be compressed enough and overshot the rate
+# (1 s peaks ~53 Mbps in "25M CBR" TS, ~54 Mbps in 35M XDCAM EX, "rc buffer underflow"
+# bursts). 20 is the lowest cap that stayed within VBV on real footage (no underflow,
+# TS peak 29 Mbps). non_linear_quant allows qmax <= 28.
 _MPEG2_INTERLACED = [
     "-flags", "+ildct+ilme", "-alternate_scan", "1", "-intra_vlc", "1",
-    "-non_linear_quant", "1", "-qmin", "1", "-qmax", "12", "-dc", "10",
+    "-non_linear_quant", "1", "-qmin", "1", "-qmax", "20", "-dc", "10",
     "-sc_threshold", "1000000000", "-g", "15", "-bf", "2",
 ]
 
