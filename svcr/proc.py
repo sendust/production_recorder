@@ -14,6 +14,14 @@ import time
 from typing import Callable, Deque, List, Optional
 
 _OPENING = re.compile(r"Opening '(.+?)' for writing")
+# Messages ffmpeg prints at [error] level although encoding continues normally: VBV /
+# rate-control notices of mpeg2video on hard-to-encode pictures (they come in bursts of
+# dozens per second on busy scenes). Logged, but never counted toward the watchdog's
+# "error burst" restart - restarting for them only cut the recording into short files.
+_BENIGN_ERRORS = (
+    "rc buffer underflow",
+    "max bitrate possibly too small",
+)
 
 
 class FFmpegProcess:
@@ -118,7 +126,8 @@ class FFmpegProcess:
                     continue
                 self.tail.append(line)
                 if "[error]" in line or "[fatal]" in line:
-                    self.error_lines.append(time.monotonic())
+                    if not any(b in line for b in _BENIGN_ERRORS):
+                        self.error_lines.append(time.monotonic())
                     self.log.warning("[%s] %s", self.name, line)
                 else:
                     self.log.debug("[%s] %s", self.name, line)

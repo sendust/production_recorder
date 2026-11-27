@@ -383,3 +383,19 @@ def test_explorer_copy_jobs(engine, tmp_path):
     assert wait_for(lambda: done(j["id"])["state"] == "cancelled", 5)
     assert sorted(os.listdir(fav)) == ["dir"]                       # no a.mxf, no .part left
     assert c.post("/api/v1/files/copy/clear").json()["cleared"] == 2
+
+
+def test_rc_underflow_is_not_an_error_burst(tmp_path):
+    """mpeg2video 'rc buffer underflow' bursts must not trigger the error-burst restart."""
+    import logging
+    import sys
+    from svcr.proc import FFmpegProcess
+    msg = "[mpeg2video @ 0x1] [error] rc buffer underflow"
+    msg2 = "[mpeg2video @ 0x1] [error] max bitrate possibly too small or try trellis with large lmax or increase qmax"
+    script = ("import sys,time\n" + f"for _ in range(30): sys.stderr.write({msg!r}+'\\n'+{msg2!r}+'\\n')\n"
+              + "sys.stderr.write('[out#0 @ 0x2] [error] Error muxing a packet\\n'*3); sys.stderr.flush(); time.sleep(2)\n")
+    p = FFmpegProcess([sys.executable, "-c", script], "T", logging.getLogger("t"))
+    p.start()
+    time.sleep(1.0)
+    assert p.recent_errors(5.0) == 3          # only the real errors count
+    p.stop(1)
