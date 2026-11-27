@@ -103,7 +103,10 @@ function channelEditor(ch) {
     example.textContent = exampleName(ch);
     proresRow.style.display = codecInfo().prores ? "" : "none";
     fragRow.style.display = codecInfo().fragmentable ? "" : "none";
-    xferNote.textContent = codecInfo().transfer_allowed ? "녹화 완료/진행 중 파일을 이 경로로 전송" : "이 코덱(MOV/MP4)은 전송 비활성";
+    const ci = codecInfo(), method = (CFG.recording || {}).transfer_method || "copy";
+    const ok = ci.copy_only ? method === "copy" : ci.transfer_allowed;
+    xferNote.textContent = !ok ? "이 코덱(MOV/MP4)은 binary copy 전송 방식에서만 전송 가능"
+      : ci.copy_only ? "녹화 완료/진행 중 파일을 이 경로로 전송 (MOV/MP4: binary copy)" : "녹화 완료/진행 중 파일을 이 경로로 전송";
     box.classList.toggle("disabled", !ch.enabled);
   };
 
@@ -192,9 +195,15 @@ function renderGlobal() {
       "녹화 쓰기를 방해할 수 있음. 그런 경우(녹화 시작 후 전송 ON)에만 이 속도로 제한해서 복사. " +
       "녹화 시작 전에 켜 둔 전송은 제한 없음 (녹화 속도만큼만 따라감). 기본 300, 0 = 제한 없음.\n\n" +
       "참고: 녹화 중에는 전송을 끌 수 없음 (켜는 것만 가능)"),
-    field("전송 방식", bind(r, "transfer_method", "select", {
-      options: META.transfer_methods.map(t => ({ value: t.method, label: `${t.method}${t.available ? "" : " (미구현)"} — ${t.description}` })) })),
-    field("정지 대기 (초)", bind(r, "graceful_stop_sec", "number"), "녹화 정지 시 파일 마무리 대기 시간"));
+    field("전송 방식", bind(r, "transfer_method", "select", { onchange: renderChannels,
+      options: META.transfer_methods.map(t => ({ value: t.method, label: `${t.method}${t.available ? "" : " (미구현)"} — ${t.description}` })) }),
+      "copy: 녹화 중인 파일을 그대로 따라가며 복사 (모든 코덱: MXF / TS / MOV / MP4). " +
+      "MOV/MP4 는 녹화가 끝날 때 파일 앞부분(헤더)을 다시 맞춰서 원본과 동일하게 만듦.\n" +
+      "bmx: MXF 재포장 방식 — MOV/MP4 는 전송 불가"),
+    field("정지 대기 (초)", bind(r, "graceful_stop_sec", "number"), "녹화 정지 시 파일 마무리 대기 시간"),
+    field("파일 탐색기 복사 속도 제한 (Mbps)", bind(CFG.files = CFG.files || { favorites: [] }, "copy_limit_mbps", "number", { step: "10" }),
+      "파일 탐색기에서 위 창 → 아래 창(즐겨찾기)으로 복사할 때의 최대 속도. 녹화 중인 디스크를 읽는 복사가 " +
+      "녹화를 방해하지 않도록 제한할 때 사용. 0 = 제한 없음 (기본). 복사는 한 번에 하나씩 차례로 진행."));
   document.getElementById("fPreview").replaceChildren(
     field("프리뷰 사용", el("label", { class: "chk" }, bind(p, "enabled", "bool"), "WebRTC 프리뷰 / 레벨미터")),
     field("NVENC 우선", el("label", { class: "chk" }, bind(p, "prefer_nvenc", "bool"), "GPU 인코딩 (없으면 libx264)")),

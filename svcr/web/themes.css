@@ -1,0 +1,33 @@
+/* Selectable colour themes (gang page). html[data-theme=...] overrides the app.css tokens;
+   "dark" is the app.css default. */
+html[data-theme="white"] {
+  color-scheme: light;
+  --bg: #eef1f5; --panel: #ffffff; --panel2: #f4f6f9; --line: #cdd4de; --text: #1b2129; --muted: #56606e;
+  --accent: #1f6fe0; --field: #ffffff; --hdr-bg: #ffffffee; --chip: #e1e6ed; --chip-on: #b9d3fa; --warn: #b86e00;
+}
+html[data-theme="pink"] {
+  color-scheme: light;
+  --bg: #fff0f6; --panel: #ffe3ee; --panel2: #ffd3e4; --line: #efadc6; --text: #4a1530; --muted: #8a4766;
+  --accent: #d63384; --field: #fff8fb; --hdr-bg: #ffe3eeee; --chip: #f8c2d7; --chip-on: #ee86b6; --warn: #b05a00;
+}
+html[data-theme="brown"] {
+  color-scheme: dark;
+  --bg: #1d1510; --panel: #2a1f17; --panel2: #35271d; --line: #503b2b; --text: #f2e7da; --muted: #c8b29b;
+  --accent: #d0893a; --field: #140e0a; --hdr-bg: #140e0aee; --chip: #4a3627; --chip-on: #85561f;
+}
+html[data-theme="yellow"] {
+  color-scheme: light;
+  --bg: #fffbe3; --panel: #fff4bd; --panel2: #ffee9e; --line: #e2cc6c; --text: #362c00; --muted: #6f5f14;
+  --accent: #a87700; --field: #fffef4; --hdr-bg: #fff4bdee; --chip: #f4de85; --chip-on: #e4bd2e; --warn: #a05a00;
+}
+/* light themes: dark-tinted buttons/states that were tuned for the dark background */
+html[data-theme="white"] button.rec, html[data-theme="pink"] button.rec, html[data-theme="yellow"] button.rec {
+  background: #fde0e2; border-color: #e5343b; color: #a1141a; }
+html[data-theme="white"] button.danger, html[data-theme="pink"] button.danger, html[data-theme="yellow"] button.danger {
+  background: #fde0e2; border-color: #e5343b; color: #a1141a; }
+html[data-theme="white"] .modal-bg, html[data-theme="pink"] .modal-bg, html[data-theme="yellow"] .modal-bg { background: #0006; }
+html[data-theme="white"] .tile.MONITOR, html[data-theme="pink"] .tile.MONITOR, html[data-theme="yellow"] .tile.MONITOR {
+  border-color: var(--mon); }
+html[data-theme="white"] .err-box, html[data-theme="pink"] .err-box, html[data-theme="yellow"] .err-box {
+  background: #fde0e2; color: #8a1016; }
+#themeBtn { min-width: 108px; }

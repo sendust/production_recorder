@@ -250,6 +250,25 @@ def create_app(engine) -> FastAPI:
     def file_move(body: dict = Body(...)):
         return {"results": _files(engine.files.move, list(body.get("paths") or []), body.get("dest", ""))}
 
+    @app.get("/api/v1/files/copy", tags=["files"])
+    def file_copy_jobs():
+        """Copy jobs (queued / running / recently finished). Live updates: SSE topic `filecopy`."""
+        return engine.copier.list()
+
+    @app.post("/api/v1/files/copy", tags=["files"])
+    def file_copy(body: dict = Body(...)):
+        """Queue a copy: `{"paths": [...files or folders...], "dest": "/folder"}`.
+        Never overwrites; refuses files being recorded or transferred."""
+        return _files(engine.copier.submit, list(body.get("paths") or []), body.get("dest", ""))
+
+    @app.post("/api/v1/files/copy/{job_id}/cancel", tags=["files"])
+    def file_copy_cancel(job_id: int):
+        return _files(engine.copier.cancel, job_id)
+
+    @app.post("/api/v1/files/copy/clear", tags=["files"])
+    def file_copy_clear():
+        return {"cleared": engine.copier.clear_finished()}
+
     @app.post("/api/v1/files/delete", tags=["files"])
     def file_delete(body: dict = Body(...)):
         return {"results": _files(engine.files.delete, list(body.get("paths") or []))}
@@ -345,7 +364,7 @@ def create_app(engine) -> FastAPI:
     # ------------------------------------------------------------------ events (SSE)
     @app.get("/api/v1/events", tags=["status"])
     def events(topics: str = "channels,sysinfo,log,schedules", log_since: int = -1):
-        """Server-Sent Events. Topics: channels, sysinfo, log, schedules, gang."""
+        """Server-Sent Events. Topics: channels, sysinfo, log, schedules, gang, filecopy."""
         wanted = [t for t in topics.split(",") if t]
         hub = engine.hub
 

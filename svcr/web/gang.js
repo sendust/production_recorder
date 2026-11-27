@@ -161,6 +161,15 @@ async function removeHost(id) {
   try { await saveHosts(GCFG.hosts.filter(x => x.id !== id)); } catch (e) { toast(e.message, true); }
 }
 
+// theme: one button cycles WHITE -> DARK -> PINK -> BROWN -> YELLOW (remembered per browser)
+const THEMES = ["white", "dark", "pink", "brown", "yellow"];
+function setTheme(t) {
+  if (!THEMES.includes(t)) t = "dark";
+  document.documentElement.dataset.theme = t;
+  lsSet("gang.theme", t);
+  document.getElementById("themeBtn").textContent = `🎨 ${t.toUpperCase()}`;
+}
+
 // boot ------------------------------------------------------------------------------
 (async function boot() {
   clockTick(document.getElementById("clock"));
@@ -169,6 +178,11 @@ async function removeHost(id) {
   saveSel(); render();
   subscribe(["gang"], { gang: hosts => { HOSTS = hosts; render(); updateScopeNote(); } });
   setInterval(async () => { try { GCFG = (await api("GET", "/api/v1/gang")).config; } catch { /* ignore */ } }, 10000);
+  setTheme(lsGet("gang.theme", "dark"));
+  document.getElementById("themeBtn").onclick = () => {
+    const cur = document.documentElement.dataset.theme;
+    setTheme(THEMES[(THEMES.indexOf(cur) + 1) % THEMES.length]);
+  };
   document.getElementById("addHost").onclick = () => hostDialog(null);
   document.getElementById("selAll").onclick = () => { HOSTS.forEach(h => h.channels.forEach(c => SEL.add(key(h.id, c.id)))); saveSel(); render(); };
   document.getElementById("selNone").onclick = () => { SEL.clear(); saveSel(); render(); };

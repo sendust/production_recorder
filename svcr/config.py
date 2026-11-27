@@ -64,7 +64,8 @@ DEFAULTS: Dict[str, Any] = {
     "sysinfo": {"interval_sec": 1.0, "history_sec": 600, "disk_interval_sec": 5},
     "gang": {"hosts": []},
     # file explorer favourites (lower pane): [{"name": "NAS", "path": "/mnt/nas"}]
-    "files": {"favorites": []},
+    # copy_limit_mbps: explorer copy speed cap (0 = unlimited)
+    "files": {"favorites": [], "copy_limit_mbps": 0},
     "channels": [],
 }
 
@@ -176,6 +177,13 @@ def normalize(raw: dict) -> dict:
             raise ValueError
     except (TypeError, ValueError):
         errors.append("recording.transfer_limit_mbps must be >= 0 (0 = unlimited)")
+
+    try:
+        cfg["files"]["copy_limit_mbps"] = float(cfg["files"].get("copy_limit_mbps") or 0)
+        if cfg["files"]["copy_limit_mbps"] < 0:
+            raise ValueError
+    except (TypeError, ValueError):
+        errors.append("files.copy_limit_mbps must be >= 0 (0 = unlimited)")
 
     favs = []
     for idx, f in enumerate(cfg["files"].get("favorites") or []):

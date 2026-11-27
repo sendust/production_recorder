@@ -5,13 +5,16 @@
 // The server confines every operation to those folders and refuses to touch files that are
 // being recorded or transferred. Clips can be dragged to mpv / VLC (HTTP Range streaming).
 // Keyboard (list focused): ↑↓ move, Shift+↑↓ extend, Space select, Enter open folder,
-// Backspace parent, Delete delete, F2 rename, Ctrl+A all, Esc clear.
+// Backspace parent, Delete delete, F2 rename, F5 copy to the lower pane, Ctrl+A all, Esc clear.
+// Copy (upper -> lower pane): "▼ 아래로 복사" button, F5, or drag rows onto the lower pane.
+// The server runs copies one at a time; progress arrives on the SSE topic "filecopy".
 
 const FX_SORTS = [
   ["mtime_desc", "최근 수정 순"], ["mtime_asc", "오래된 순"], ["name_asc", "이름 ↑"], ["name_desc", "이름 ↓"],
   ["size_desc", "크기 큰 순"], ["size_asc", "크기 작은 순"],
 ];
-const FX = { panes: [], dragging: false, timer: null };
+const FX = { panes: [], dragging: false, timer: null, jobs: [], jobsBox: null, doneSeen: new Set() };
+const FX_DRAG_TYPE = "application/x-svcr-paths";
 
 function fxTime(t) {
   const d = new Date(t * 1000), p = n => String(n).padStart(2, "0");
@@ -22,13 +25,6 @@ function fxRawUrl(path) {
   return `${location.origin}/api/v1/files/raw${path.split("/").map(encodeURIComponent).join("/")}`;
 }
 
-async function copyText(text) {
-  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
-  const ta = el("textarea", { style: "position:fixed;left:-9999px;top:0" });
-  ta.value = text; document.body.append(ta); ta.select();
-  const ok = document.execCommand("copy"); ta.remove();
-  if (!ok) throw new Error("브라우저가 복사를 허용하지 않습니다");
-}
 
 class FxPane {
   constructor(kind) {
@@ -62,6 +58,8 @@ class FxPane {
       move: b("이동…", () => this.move()),
       del: b("삭제", () => this.del(), "danger", "Delete"),
       url: b("재생 URL 복사", () => this.copyUrl(), "", "mpv / VLC 에서 열 수 있는 HTTP 주소 (구간 탐색 가능)"),
+      copy: this.kind === "rec" ? b("▼ 아래로 복사", () => this.copyDown(), "primary",
+        "선택한 파일/폴더를 아래 창(즐겨찾기)의 현재 폴더로 복사 (F5, 또는 아래 창으로 끌어다 놓기)") : null,
       refresh: b("새로고침", () => this.load()),
     };
     const favBtns = this.kind === "fav" ? [
@@ -78,12 +76,27 @@ class FxPane {
             this.setSort(`${k}_${cur[0] === k && cur[1] === "asc" ? "desc" : "asc"}`);
           } }, l)), el("th", {}, "상태"))), this.tbody));
     this.wrap.addEventListener("keydown", e => this.onKey(e));
+    if (this.kind === "fav") {
+      // drop target for rows dragged from the upper pane = copy into this folder
+      const accepts = e => e.dataTransfer && [...e.dataTransfer.types].includes(FX_DRAG_TYPE);
+      this.wrap.addEventListener("dragover", e => {
+        if (!accepts(e) || !this.data) return;
+        e.preventDefault(); e.dataTransfer.dropEffect = "copy"; this.wrap.classList.add("drop");
+      });
+      this.wrap.addEventListener("dragleave", e => { if (!this.wrap.contains(e.relatedTarget)) this.wrap.classList.remove("drop"); });
+      this.wrap.addEventListener("drop", e => {
+        this.wrap.classList.remove("drop");
+        if (!accepts(e) || !this.data) return;
+        e.preventDefault();
+        try { fxCopy(JSON.parse(e.dataTransfer.getData(FX_DRAG_TYPE)), this.data.path); } catch { /* ignore */ }
+      });
+    }
     this.node = el("div", { class: "fx-pane" },
       el("div", { class: "row fx-head" },
         el("span", { class: "fx-title" }, this.kind === "rec" ? "녹화 경로" : "즐겨찾기"),
         this.rootSel, ...favBtns, this.crumb, el("span", { class: "grow" }), this.info),
       el("div", { class: "row fx-tools" }, this.btn.up, this.btn.mkdir, this.btn.rename, this.btn.move,
-        this.btn.del, this.btn.refresh, this.btn.url, el("span", { class: "grow" }),
+        this.btn.del, this.btn.refresh, this.btn.url, this.btn.copy, el("span", { class: "grow" }),
         el("span", { class: "muted" }, "정렬"), this.sortSel),
       this.wrap);
   }
@@ -224,12 +237,14 @@ class FxPane {
         : el("span", {}, (e.recording ? "🔴 " : "🎞 ") + e.name);
       const tr = el("tr", {
         class: [e.recording ? "rec" : "", this.sel.has(e.name) ? "sel" : "", this.cursor === e.name ? "cur" : ""].join(" "),
-        title: e.type === "file" ? `${e.name}\n끌어서 mpv / VLC 에 놓으면 재생 (HTTP 스트리밍)` : e.name,
-        draggable: e.type === "file" ? "true" : null,
+        title: e.type === "file" ? `${e.name}\n끌어서 mpv / VLC 에 놓으면 재생 (HTTP 스트리밍)`
+          + (this.kind === "rec" ? "\n아래 창에 놓으면 복사" : "") : e.name,
+        draggable: e.type === "file" || (this.kind === "rec" && !locked) ? "true" : null,
       }, el("td", {}, chk), el("td", { class: "nm" }, name),
         el("td", { class: "mono num" }, e.type === "dir" ? "" : fmt.bytes(e.size)),
         el("td", { class: "mono" }, fxTime(e.mtime)),
         el("td", {}, e.recording ? el("span", { class: "fx-rec" }, "● 녹화중")
+          : e.copying ? el("span", { class: "fx-busy" }, "복사중")
           : e.busy ? el("span", { class: "fx-busy" }, "전송중") : ""));
       tr.addEventListener("mousedown", ev => {
         if (ev.target.closest("input,a")) return;
@@ -239,16 +254,21 @@ class FxPane {
       });
       tr._chk = chk; tr._entry = e;
       tr.addEventListener("dblclick", () => { if (e.type === "dir") this.open(full); });
-      if (e.type === "file") {
-        tr.addEventListener("dragstart", ev => {
+      tr.addEventListener("dragstart", ev => {
+        ev.dataTransfer.effectAllowed = "copyLink";
+        if (e.type === "file") {
           const url = fxRawUrl(full);
-          ev.dataTransfer.effectAllowed = "copyLink";
           ev.dataTransfer.setData("text/uri-list", url);
           ev.dataTransfer.setData("text/plain", url);
-          FX.dragging = true;
-        });
-        tr.addEventListener("dragend", () => { FX.dragging = false; });
-      }
+        }
+        if (this.kind === "rec" && !locked) {   // a clip being recorded can be played, not copied
+          // dragging a selected row carries the whole selection to the lower pane
+          const names = this.sel.has(e.name) ? [...this.sel].filter(n => (this.rows || []).some(r => r.name === n && !this.locked(r))) : [e.name];
+          ev.dataTransfer.setData(FX_DRAG_TYPE, JSON.stringify(names.map(n => fxJoin(d.path, n))));
+        }
+        FX.dragging = true;
+      });
+      tr.addEventListener("dragend", () => { FX.dragging = false; });
       return tr;
     });
     this.trs = trs;
@@ -276,6 +296,11 @@ class FxPane {
     this.btn.del.disabled = n === 0;
     this.btn.refresh.disabled = !has;
     this.btn.url.disabled = !this.urlTarget();
+    if (this.btn.copy) {
+      const dst = FX.panes[1] && FX.panes[1].data;
+      this.btn.copy.disabled = !this.copyTargets().length || !dst;
+      this.btn.copy.title = dst ? `선택 항목을 아래 창 폴더로 복사 (F5)\n→ ${dst.path}` : "아래 창(즐겨찾기)에 폴더를 먼저 여세요";
+    }
     const selectable = has ? this.data.entries.filter(e => !this.locked(e)).length : 0;
     this.allChk.checked = n > 0 && n === selectable;
   }
@@ -322,6 +347,7 @@ class FxPane {
       }
       case "Delete": if (this.sel.size) this.del(); break;
       case "F2": if (this.sel.size === 1) this.rename(); break;
+      case "F5": if (this.kind === "rec") this.copyDown(); break;
       case "Escape": this.sel.clear(); this.mark(); break;
       default:
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") { this.allChk.checked = true; this.allChk.onchange(); }
@@ -366,6 +392,22 @@ class FxPane {
       this.sel.clear(); await this.refreshAll(); this.report(r.results, "삭제");
     } catch (e) { toast(e.message, true); }
     this.wrap.focus();
+  }
+
+  // selection, or the cursor row when nothing is selected
+  copyTargets() {
+    if (!this.data) return [];
+    const names = this.sel.size ? [...this.sel] : (this.cursor ? [this.cursor] : []);
+    return names.filter(n => this.data.entries.some(e => e.name === n && !this.locked(e)))
+      .map(n => fxJoin(this.data.path, n));
+  }
+
+  copyDown() {
+    const dst = FX.panes[1] && FX.panes[1].data;
+    if (!dst) return toast("아래 창(즐겨찾기)에 복사할 폴더를 먼저 여세요", true);
+    const paths = this.copyTargets();
+    if (!paths.length) return toast("복사할 파일/폴더를 선택하세요", true);
+    fxCopy(paths, dst.path);
   }
 
   urlTarget() {
@@ -417,6 +459,60 @@ class FxPane {
   }
 }
 
+// ---------------------------------------------------------------- copy jobs
+async function fxCopy(paths, dest) {
+  const names = paths.map(p => p.split("/").pop());
+  const size = FX.panes[0] && FX.panes[0].data ? FX.panes[0].data.entries
+    .filter(e => names.includes(e.name) && e.type === "file").reduce((a, e) => a + e.size, 0) : 0;
+  const what = names.length === 1 ? names[0] : `${names.length}개 항목`;
+  if (!confirm(`${what}${size ? ` (${fmt.bytes(size)}${names.length > 1 ? "+" : ""})` : ""} 을(를) 복사할까요?\n\n→ ${dest}`)) return;
+  try {
+    const j = await api("POST", "/api/v1/files/copy", { paths, dest });
+    toast(`복사 시작: ${what} (${j.files_total}개 파일, ${fmt.bytes(j.total)})`);
+    FX.panes[0].sel.clear(); FX.panes[0].mark();
+  } catch (e) { toast(`복사 불가: ${e.message}`, true); }
+}
+
+function fxJobs(list) {
+  FX.jobs = list || [];
+  const box = FX.jobsBox;
+  if (!box) return;
+  // refresh the lower pane when a job into its folder finishes
+  for (const j of FX.jobs) if (j.state !== "queued" && j.state !== "copying" && !FX.doneSeen.has(j.id)) {
+    FX.doneSeen.add(j.id);
+    if (FX.panes.some(p => p.data && p.data.path === j.dest)) FX.panes.forEach(p => p.data && p.load());
+  }
+  if (!FX.jobs.length) { box.replaceChildren(); box.style.display = "none"; return; }
+  box.style.display = "";
+  const st = { queued: "대기", copying: "복사 중", done: "완료", error: "실패", cancelled: "취소됨" };
+  const finished = FX.jobs.filter(j => j.state !== "queued" && j.state !== "copying").length;
+  box.replaceChildren(
+    el("div", { class: "row fx-jobs-hd" }, el("b", {}, "복사 작업"), el("span", { class: "grow" }),
+      finished ? el("button", { class: "small", onclick: () => api("POST", "/api/v1/files/copy/clear").catch(e => toast(e.message, true)) },
+        `완료 목록 지우기 (${finished})`) : null),
+    ...[...FX.jobs].reverse().map(j => {
+      const active = j.state === "queued" || j.state === "copying";
+      const name = j.names.length === 1 ? j.names[0] : `${j.names[0]} 외 ${j.names.length - 1}개`;
+      const detail = j.state === "copying"
+        ? `${j.pct}% · ${fmt.bytes(j.copied)} / ${fmt.bytes(j.total)} · 파일 ${j.files_done}/${j.files_total}`
+          + (j.rate_mbps ? ` · ${j.rate_mbps} Mbps` : "") + (j.eta != null ? ` · 남은 시간 ${fmt.dur(j.eta)}` : "")
+          + (j.current && j.files_total > 1 ? ` · ${j.current}` : "")
+        : j.state === "done" ? `${fmt.bytes(j.total)} · 파일 ${j.files_total}개 · ${fmt.dur(j.elapsed)}`
+        : j.state === "queued" ? `${fmt.bytes(j.total)} · 파일 ${j.files_total}개 · 앞 작업이 끝나면 시작`
+        : `${j.error || ""} (${j.files_done}/${j.files_total} 파일 완료)`;
+      return el("div", { class: `fx-job ${j.state}` },
+        el("div", { class: "row" }, el("span", { class: `fx-jst ${j.state}` }, st[j.state] || j.state),
+          el("span", { class: "nm", title: j.sources.join("\n") }, name), el("span", { class: "muted mono dst", title: j.dest }, `→ ${j.dest}`),
+          el("span", { class: "grow" }),
+          active ? el("button", { class: "small danger", onclick: () => {
+            if (j.state === "copying" && !confirm(`'${name}' 복사를 취소할까요? (복사 중이던 파일만 지워지고, 이미 끝난 파일은 남습니다)`)) return;
+            api("POST", `/api/v1/files/copy/${j.id}/cancel`).catch(e => toast(e.message, true));
+          } }, "취소") : null),
+        el("div", { class: "xfer" }, el("i", { style: `width:${j.state === "done" ? 100 : j.pct}%` })),
+        el("div", { class: "muted fx-jdetail" }, detail));
+    }));
+}
+
 // ---------------------------------------------------------------- layout (split + height)
 function fxDrag(handle, onMove) {
   handle.addEventListener("pointerdown", e => {
@@ -459,13 +555,18 @@ function buildFileExplorer() {
   });
   box.append(top.node, splitter, bottom.node);
   apply();
-  document.getElementById("filesBody").replaceChildren(box, resizer,
+  FX.jobsBox = el("div", { class: "fx-jobs", style: "display:none" });
+  document.getElementById("filesBody").replaceChildren(box, resizer, FX.jobsBox,
     el("div", { class: "fx-help muted" },
-      "목록 클릭 후 키보드: ↑↓ 이동 · Shift+↑↓ 범위 선택 · Space 선택 · Enter 폴더 열기 · Backspace 상위 · Delete 삭제 · F2 이름 바꾸기 · Ctrl+A 전체 — " +
+      "목록 클릭 후 키보드: ↑↓ 이동 · Shift+↑↓ 범위 선택 · Space 선택 · Enter 폴더 열기 · Backspace 상위 · Delete 삭제 · F2 이름 바꾸기 · F5 아래 창으로 복사 · Ctrl+A 전체 — " +
       "클립을 mpv / VLC 창으로 끌어다 놓으면 바로 재생 (HTTP 구간 탐색 지원)"));
 }
 
-function fxInit() { for (const p of FX.panes) p.init(); }
+function fxInit() {
+  for (const p of FX.panes) p.init();
+  api("GET", "/api/v1/files/copy").then(l => { for (const j of l) if (j.state !== "queued" && j.state !== "copying") FX.doneSeen.add(j.id); fxJobs(l); })
+    .catch(() => {});
+}
 
 // refresh every 2 s while the panel is open and the tab is visible (recording marks, sizes)
 function fxAutoRefresh(panel) {

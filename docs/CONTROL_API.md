@@ -73,7 +73,7 @@ GET /api/v1/tally?format=json -> {"1":"REC","2":"MON","3":"STOP"}
 | POST | `/api/v1/channels/{id}/{action}` | `{"value": ...}` (선택) | 채널 하나 제어 |
 | POST | `/api/v1/batch` | `{"channels": [1,2] \| "all", "action": "...", "value": ...}` | 여러 채널 제어 |
 | GET | `/api/v1/channels/{id}/ffmpeg-log` | | ffmpeg 명령 + 마지막 로그 |
-| GET | `/api/v1/events?topics=channels,sysinfo,log,schedules,gang` | | SSE 스트림 |
+| GET | `/api/v1/events?topics=channels,sysinfo,log,schedules,gang,filecopy` | | SSE 스트림 |
 | GET / PUT | `/api/v1/config` | config 전체 | 설정 읽기/저장 (검증 실패 시 400) |
 | GET | `/api/v1/devices/decklink` | | DeckLink 입력 목록 |
 | GET/POST/PUT/DELETE | `/api/v1/schedules[/{id}]` | | 예약 녹화 |
@@ -88,6 +88,10 @@ GET /api/v1/tally?format=json -> {"1":"REC","2":"MON","3":"STOP"}
 | GET | `/api/v1/files/favorites` | 즐겨찾기 목록 `[{name, path, exists}]` |
 | PUT | `/api/v1/files/favorites` | 목록 통째로 교체 `[{"name": "NAS", "path": "/mnt/nas"}]` |
 | GET | `/api/v1/devices/decklink/formats?device=<이름>` | DeckLink 모델이 지원하는 입력 포맷 |
+| POST | `/api/v1/files/copy` | 복사 작업 추가 `{"paths": ["/rec/a.mxf", "/rec/dir"], "dest": "/mnt/nas/x"}`. 덮어쓰기 없음(409), 녹화/전송 중 파일 거부(409), 공간 부족 507 |
+| GET | `/api/v1/files/copy` | 복사 작업 목록 (진행률 `pct`, `rate_mbps`, `eta`, `files_done/files_total`, `state`: queued/copying/done/error/cancelled). SSE 토픽 `filecopy` 로도 받음 |
+| POST | `/api/v1/files/copy/<id>/cancel` | 복사 취소 (진행 중이던 파일만 지움) |
+| POST | `/api/v1/files/copy/clear` | 끝난 작업 목록 지우기 |
 
 ## 4. OSC (UDP, 기본 포트 9000)
 

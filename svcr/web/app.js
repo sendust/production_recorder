@@ -94,8 +94,9 @@ class Card {
   check(text, fn) {
     const input = el("input", { type: "checkbox" });
     input.addEventListener("change", () => fn(input.checked));
-    const label = el("label", { class: "chk" }, input, text);
-    return { input, label };
+    const span = el("span", {}, text);
+    const label = el("label", { class: "chk" }, input, span);
+    return { input, label, text: span };
   }
 
   async act(action, value) {
@@ -147,7 +148,10 @@ class Card {
     // during a recording transfer can be switched on (rate-limited catch-up) but not off
     const xferLocked = s.record && s.transfer;
     this.xferChk.input.disabled = !s.transfer_allowed || xferLocked;
-    this.xferChk.label.classList.toggle("disabled", !s.transfer_allowed || xferLocked);
+    this.xferChk.label.classList.toggle("disabled", !s.transfer_allowed);
+    // locked ON: the checkbox can't be clicked, but it must read clearly as "transfer is ON"
+    this.xferChk.label.classList.toggle("lockon", s.transfer_allowed && xferLocked);
+    this.xferChk.text.textContent = s.transfer_allowed && xferLocked ? "전송 ON 🔒" : "전송";
     this.xferChk.label.title = !s.transfer_allowed ? "이 코덱은 전송 불가"
       : `→ ${s.target_path || "(target 미지정)"}` + (xferLocked ? "\n녹화 중에는 전송을 끌 수 없습니다 (녹화 정지 후 변경)"
         : s.record ? "\n녹화 중에 켜면 이미 녹화된 부분은 속도 제한을 걸고 전송" : "");
@@ -327,17 +331,8 @@ function setFollow(v) {
 
 async function copyLogs() {
   const text = [...logBox().children].map(d => d.textContent).join("\n");
-  try {
-    // navigator.clipboard needs a secure context (https/localhost); fall back for http://<ip>
-    if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(text);
-    else {
-      const ta = el("textarea", { style: "position:fixed;left:-9999px;top:0" });
-      ta.value = text; document.body.append(ta); ta.select();
-      const ok = document.execCommand("copy"); ta.remove();
-      if (!ok) throw new Error("브라우저가 복사를 허용하지 않습니다");
-    }
-    toast(`로그 ${logBox().children.length}줄 복사됨`);
-  } catch (e) { toast(`복사 실패: ${e.message}`, true); }
+  try { await copyText(text); toast(`로그 ${logBox().children.length}줄 복사됨`); }
+  catch (e) { toast(`복사 실패: ${e.message}`, true); }
 }
 
 function appendLogs(entries) {
@@ -353,7 +348,13 @@ function appendLogs(entries) {
 
 async function openLog(id, snap) {
   const pre = el("pre", { class: "log", style: "max-height:60vh" }, "loading…");
-  const m = modal(`ffmpeg 로그 — ${snap.name}`, pre);
+  const m = modal(`ffmpeg 로그 — ${snap.name}`, pre, [
+    { label: "📋 복사", action: async () => {
+      try { await copyText(pre.textContent); toast(`로그 ${pre.textContent.split("\n").length}줄 복사됨`); }
+      catch (e) { toast(`복사 실패: ${e.message}`, true); }
+      return true;   // keep the window open
+    } },
+    { label: "닫기" }]);
   try {
     const r = await api("GET", `/api/v1/channels/${id}/ffmpeg-log?lines=300`);
     pre.textContent = (r.cmd ? "$ " + r.cmd + "\n\n" : "") + (r.lines.join("\n") || "(실행 중인 ffmpeg 없음)");
@@ -531,24 +532,24 @@ async function boot() {
   document.getElementById("stopAll").onclick = () => batch("rec_stop");
   document.getElementById("monAll").onclick = () => batch("monitor_on");
   document.getElementById("monNone").onclick = () => batch("monitor_off");
-  const tagAll = document.getElementById("tagAll");
+  // batch tag: whatever is in channel #1's tag box (typed, applied or not) goes to every channel
   const applyTagAll = async () => {
-    const v = tagAll.value.trim();
+    const cards = Object.values(S.cards).sort((a, b) => a.id - b.id);
+    const src = S.cards[1] || cards[0];
+    if (!src) return toast("채널이 없습니다", true);
+    const v = src.tagInput.value.trim();
     try {
       const r = await api("POST", "/api/v1/batch", { channels: "all", action: "set_tag", value: v });
       const n = r.results.filter(x => x.ok).length;
-      const recN = Object.values(S.cards).filter(c => c.snap && c.snap.record).length;
-      toast(`${n}개 채널 태그 ${v ? `'${v}'` : "삭제"}${recN ? ` — 녹화 중인 ${recN}개 채널은 다음 녹화부터` : ""}`);
-      tagAll.value = ""; tagAll.classList.remove("dirty");
-      for (const c of Object.values(S.cards)) { c.tagInput.classList.remove("dirty"); c.tagInput.value = v; c.markTagDirty(); }
+      const recN = cards.filter(c => c.snap && c.snap.record).length;
+      toast(`#${src.id} 태그 → ${n}개 채널: ${v ? `'${v}'` : "삭제"}${recN ? ` — 녹화 중인 ${recN}개 채널은 다음 녹화부터` : ""}`);
+      for (const c of cards) { c.tagInput.value = v; c.tagInput.classList.remove("dirty"); c.markTagDirty(); }
     } catch (e) { toast(e.message, true); }
   };
-  tagAll.addEventListener("input", () => tagAll.classList.toggle("dirty", !!tagAll.value));
-  onEnter(tagAll, applyTagAll);
   document.getElementById("tagAllBtn").onclick = applyTagAll;
 
   const pills = document.getElementById("pills");
-  subscribe(["channels", "sysinfo", "log", "schedules"], {
+  subscribe(["channels", "sysinfo", "log", "schedules", "filecopy"], {
     channels: list => { renderChannels(list); fillChannelSelect(list); },
     sysinfo: s => {
       sys.update(s);
@@ -556,6 +557,7 @@ async function boot() {
     },
     log: appendLogs,
     schedules: l => { SCHEDULES = l; renderSchedules(); },
+    filecopy: fxJobs,
   }, ok => {
     pills.innerHTML = "";
     pills.append(el("span", { class: "pill " + (ok ? "ok" : "bad") }, ok ? "서버 연결" : "서버 끊김"));

@@ -42,7 +42,8 @@
     "disk_interval_sec": 5
   },
   "files": {
-    "favorites": []
+    "favorites": [],
+    "copy_limit_mbps": 0
   },
   "gang": {
     "hosts": [

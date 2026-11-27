@@ -6,12 +6,15 @@
 <title>SVCR Gang Control</title>
 <link rel="icon" href="/favicon.ico">
 <link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/themes.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem("gang.theme")) || "dark"; } catch (e) {}</script>
 </head>
 <body>
 <header class="top">
   <h1>Gang Control</h1>
   <span class="clock" id="clock"></span>
   <span class="grow"></span>
+  <button id="themeBtn" title="화면 테마 변경 (WHITE → DARK → PINK → BROWN → YELLOW)">🎨 테마</button>
   <button class="primary" id="addHost">+ 호스트 등록</button>
   <nav><a href="/">녹화</a><a href="/settings" target="svcr_settings">설정</a></nav>
 </header>

@@ -22,7 +22,7 @@ import time
 from typing import Optional
 
 from . import transfer as transfer_mod
-from .codecs import get_profile
+from .codecs import get_profile, transfer_ok
 from .ffcmd import PreviewPlan, build_command, dropframe_timecode, render_basename
 from .proc import FFmpegProcess
 
@@ -53,6 +53,7 @@ class Channel(threading.Thread):
         self.mode: Optional[str] = None
         self.proc_test = False
         self.proc_sig: tuple = ()
+        self.proc_gen = 0           # bumped per ffmpeg start; tags its "file opened" events
         self.preview: Optional[PreviewPlan] = None
         self.nvenc_held = False
 
@@ -137,7 +138,7 @@ class Channel(threading.Thread):
         elif cmd == "config":
             self.cfg = self.ctx.config.channel(self.id) or self.cfg
         elif cmd == "opened":
-            self._file_opened(kw["path"])
+            self._file_opened(kw["path"], kw.get("gen"))
         elif cmd == "shutdown":
             self.stop_evt.set()
 
@@ -299,9 +300,11 @@ class Channel(threading.Thread):
         self.preview = preview
         if preview is not None:
             self.ctx.mtx.reset_channel(self.id)
+        self.proc_gen += 1
+        gen = self.proc_gen
         self.proc = FFmpegProcess(cmd, self.name_, self.ctx.ffmpeg_logger(self.id),
                                   on_progress=self._on_progress,
-                                  on_open_file=lambda p: self.submit("opened", path=p))
+                                  on_open_file=lambda p: self.submit("opened", path=p, gen=gen))
         try:
             self.proc.start()
         except Exception as e:
@@ -430,11 +433,17 @@ class Channel(threading.Thread):
                 self._disk_low_stop(free_gb)
 
     # ================================================================ files & transfer
-    def _file_opened(self, path: str) -> None:
+    def _file_opened(self, path: str, gen: Optional[int] = None) -> None:
         rec_path = self.cfg.get("rec_path", "")
         if not path or not os.path.abspath(path).startswith(os.path.abspath(rec_path)):
             return
         if path == self.current_file:
+            return
+        if gen is not None and (self.proc is None or gen != self.proc_gen):
+            # stderr line of an ffmpeg that has already ended (stopped right after starting a
+            # new segment): the file is complete, so record it as closed and transfer it now
+            # instead of making it the current file (it would never get a close event)
+            self._late_file(path)
             return
         self._close_current_file()
         self.current_file = path
@@ -443,6 +452,20 @@ class Channel(threading.Thread):
         self.log.info("[%s] writing %s", self.name_, path)
         if self.want["transfer"]:
             self._transfer_open(path)
+
+    def _late_file(self, path: str) -> None:
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            return
+        now = time.time()
+        if not any(f["path"] == path for f in self.files):
+            self.files.appendleft({"path": path, "opened": now, "size": size, "closed": now})
+        self.log.info("[%s] wrote %s (segment started as ffmpeg stopped, %.1f MB)", self.name_, path, size / 1e6)
+        if self.want["transfer"]:
+            self._transfer_open(path)
+            if self.transfer:
+                self.transfer.segment_closed(path)
 
     def _close_current_file(self) -> None:
         if not self.current_file:
@@ -460,10 +483,8 @@ class Channel(threading.Thread):
         self.current_file = None
 
     def transfer_allowed(self) -> bool:
-        try:
-            return get_profile(self.cfg.get("codec", ""), self.cfg.get("prores_profile", "hq")).transfer_allowed
-        except ValueError:
-            return False
+        method = self.ctx.config.section("recording").get("transfer_method", "copy")
+        return transfer_ok(self.cfg.get("codec", ""), method)
 
     def _transfer_open(self, path: str) -> None:
         cfg = self.ctx.config.channel(self.id) or self.cfg
@@ -560,9 +581,10 @@ class Channel(threading.Thread):
         prefix = mtx.get("path_prefix", "svcr_")
         try:
             prof = get_profile(cfg.get("codec", "xdcam50"), cfg.get("prores_profile", "hq"))
-            codec_label, transfer_ok, mbps = prof.label, prof.transfer_allowed, prof.nominal_mbps
+            codec_label, mbps = prof.label, prof.nominal_mbps
         except ValueError:
-            codec_label, transfer_ok, mbps = cfg.get("codec"), False, 0
+            codec_label, mbps = cfg.get("codec"), 0
+        xfer_ok = self.transfer_allowed()
         snap = {
             "id": self.id, "name": cfg.get("name", f"CH{self.id}"), "enabled": cfg.get("enabled", True),
             "device": cfg.get("device", ""), "codec": cfg.get("codec"), "codec_label": codec_label,
@@ -574,7 +596,7 @@ class Channel(threading.Thread):
             "record": self.want["record"], "monitor": self.want["monitor"], "test": self.want["test"],
             "transfer": self.want["transfer"], "tag": self.want["tag"], "owner": self.owner,
             "session_tag": self.session_tag,
-            "transfer_allowed": transfer_ok, "pending": self.pending_note,
+            "transfer_allowed": xfer_ok, "pending": self.pending_note,
             "transfer_limited": self.xfer_limited,
             "rec_started": self.rec_started, "current_file": self.current_file,
             "files": list(self.files)[:5], "restarts": self.restarts,

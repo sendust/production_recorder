@@ -45,8 +45,10 @@ def _prores_args(profile: str) -> List[str]:
 
 CODECS: Dict[str, Dict] = {
     "xdcam50": {"label": "XDCAM HD422 50 (MXF)", "ext": "mxf", "transfer": True},
-    "xdcamex": {"label": "XDCAM EX 35 (MP4)", "ext": "mp4", "transfer": False},
-    "prores_mov": {"label": "ProRes 422 (MOV)", "ext": "mov", "transfer": False},
+    # MOV/MP4: no bmxtranswrap rewrap, but the binary growing-file copy handles them (the
+    # muxer only patches the header region on close, which the copy re-syncs)
+    "xdcamex": {"label": "XDCAM EX 35 (MP4)", "ext": "mp4", "transfer": False, "copy_transfer": True},
+    "prores_mov": {"label": "ProRes 422 (MOV)", "ext": "mov", "transfer": False, "copy_transfer": True},
     "prores_mxf": {"label": "ProRes 422 (MXF)", "ext": "mxf", "transfer": True},
     "mpeg2ts": {"label": "MPEG-2 TS 25M (TS, 2xAC3 4ch)", "ext": "ts", "transfer": True},
 }
@@ -89,7 +91,16 @@ def get_profile(codec: str, prores_profile: str = "hq") -> CodecProfile:
     raise ValueError(f"unknown codec {codec}")
 
 
-def codec_catalog() -> List[dict]:
-    return [{"id": k, "label": v["label"], "ext": v["ext"], "transfer_allowed": v["transfer"],
+def transfer_ok(codec: str, method: str) -> bool:
+    """Can a channel recording `codec` transfer with the given transfer method?"""
+    c = CODECS.get(codec)
+    if c is None:
+        return False
+    return bool(c["transfer"] or (method == "copy" and c.get("copy_transfer")))
+
+
+def codec_catalog(method: str = "copy") -> List[dict]:
+    return [{"id": k, "label": v["label"], "ext": v["ext"], "transfer_allowed": transfer_ok(k, method),
+             "copy_only": bool(not v["transfer"] and v.get("copy_transfer")),
              "prores": k.startswith("prores"), "fragmentable": v["ext"] in ("mp4", "mov")}
             for k, v in CODECS.items()]

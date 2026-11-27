@@ -103,6 +103,16 @@ function clockTick(node) {
   upd(); setInterval(upd, 500);
 }
 
+// clipboard copy; navigator.clipboard needs a secure context (https/localhost), so fall back
+// to execCommand for plain http://<ip> pages
+async function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+  const ta = el("textarea", { style: "position:fixed;left:-9999px;top:0" });
+  ta.value = text; document.body.append(ta); ta.select();
+  const ok = document.execCommand("copy"); ta.remove();
+  if (!ok) throw new Error("브라우저가 복사를 허용하지 않습니다");
+}
+
 function lsGet(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } }
 function lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* ignore */ } }
 

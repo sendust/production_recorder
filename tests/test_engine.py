@@ -84,12 +84,38 @@ def test_dead_channel_thread_is_respawned(engine):
     assert eng.channel(2).is_alive()
 
 
-def test_transfer_refused_for_mov(engine):
-    eng, _, _ = engine
-    eng.config.update(lambda c: c["channels"][0].update(codec="prores_mov"))
-    wait_for(lambda: eng.channel(1).cfg.get("codec") == "prores_mov", 5)
+@pytest.mark.parametrize("codec,fragmented", [("prores_mov", False), ("xdcamex", False), ("xdcamex", True)])
+def test_mov_mp4_transfer_binary_copy(engine, codec, fragmented):
+    """MOV/MP4 transfer only with the binary copy method; the copy must be byte-identical
+    (moov at the end + mdat size patched in the header on close)."""
+    import subprocess
+    eng, rec, nas = engine
+    eng.config.update(lambda c: c["channels"][0].update(codec=codec, prores_profile="lt", fragmented=fragmented))
+    wait_for(lambda: eng.channel(1).cfg.get("codec") == codec, 5)
+    eng.config.update(lambda c: c["recording"].update(transfer_method="bmx"))
     r = eng.command(1, "transfer_on")
     assert not r["ok"] and "disabled" in r["error"]
+    assert wait_for(lambda: eng.channel(1).snapshot()["transfer_allowed"] is False, 3)
+    eng.config.update(lambda c: c["recording"].update(transfer_method="copy"))
+    assert wait_for(lambda: eng.channel(1).snapshot()["transfer_allowed"] is True, 3)
+    eng.command(1, "test_on")
+    assert eng.command(1, "transfer_on")["ok"]
+    st = lambda: eng.channel(1).snapshot()
+    assert eng.command(1, "rec_start", "MV")["ok"]
+    assert wait_for(lambda: st()["state"] == "RECORDING")
+    time.sleep(5)
+    eng.command(1, "rec_stop")
+    assert wait_for(lambda: st()["state"] == "STOPPED")
+    files = sorted(os.listdir(rec))
+    assert files and all(f.endswith("." + ("mov" if codec == "prores_mov" else "mp4")) for f in files)
+    assert wait_for(lambda: st()["transfer_status"]["jobs"]
+                    and all(j["state"] == "done" for j in st()["transfer_status"]["jobs"]), 20), \
+        (json.dumps(st()["transfer_status"], indent=1), {f: os.path.getsize(rec / f) for f in files})
+    for f in files:
+        assert filecmp.cmp(rec / f, nas / f, shallow=False), f"transfer differs: {f}"
+        p = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
+                            str(nas / f)], capture_output=True, text=True)
+        assert p.returncode == 0 and float(p.stdout) > 0, (f, p.stderr)
 
 
 @pytest.mark.parametrize("codec,fragmented", [("prores_mov", True), ("xdcamex", True), ("xdcamex", False)])
@@ -306,3 +332,54 @@ def test_favorites_and_range_streaming(engine, tmp_path):
     assert c.post("/api/v1/files/rename", json={"path": str(fav / "clip.ts"), "new_name": "b.ts"}).status_code == 200
     assert c.put("/api/v1/files/favorites", json=[]).status_code == 200
     assert c.get("/api/v1/files/list", params={"path": str(fav)}).status_code == 403
+
+
+def test_explorer_copy_jobs(engine, tmp_path):
+    from fastapi.testclient import TestClient
+    from svcr.api import create_app
+    eng, rec, _ = engine
+    fav = tmp_path / "fav"
+    fav.mkdir()
+    rec.mkdir(exist_ok=True)
+    old = time.time() - 60
+    big = os.urandom(3 * 1024 * 1024)
+    (rec / "a.mxf").write_bytes(big)
+    (rec / "dir" / "sub").mkdir(parents=True)
+    (rec / "dir" / "x.ts").write_bytes(b"x" * 1000)
+    (rec / "dir" / "sub" / "y.ts").write_bytes(b"y" * 2000)
+    for p in (rec / "a.mxf", rec / "dir" / "x.ts", rec / "dir" / "sub" / "y.ts"):
+        os.utime(p, (old, old))
+    (rec / "live.mxf").write_bytes(b"z" * 100)            # fresh mtime = being recorded
+    c = TestClient(create_app(eng))
+    assert c.put("/api/v1/files/favorites", json=[{"name": "F", "path": str(fav)}]).status_code == 200
+    done = lambda jid: next(j for j in c.get("/api/v1/files/copy").json() if j["id"] == jid)
+
+    r = c.post("/api/v1/files/copy", json={"paths": [str(rec / "a.mxf"), str(rec / "dir")], "dest": str(fav)})
+    assert r.status_code == 200, r.text
+    j = r.json()
+    assert j["files_total"] == 3 and j["total"] == len(big) + 3000
+    assert wait_for(lambda: done(j["id"])["state"] == "done", 10), done(j["id"])
+    assert (fav / "a.mxf").read_bytes() == big
+    assert (fav / "dir" / "sub" / "y.ts").read_bytes() == b"y" * 2000
+    assert abs(os.path.getmtime(fav / "a.mxf") - old) < 1          # mtime kept
+    assert eng.hub.latest("filecopy")[-1]["state"] == "done"
+
+    # never overwrite, never copy a file being recorded, never outside the roots
+    assert c.post("/api/v1/files/copy", json={"paths": [str(rec / "a.mxf")], "dest": str(fav)}).status_code == 409
+    assert c.post("/api/v1/files/copy", json={"paths": [str(rec / "live.mxf")], "dest": str(fav)}).status_code == 409
+    assert c.post("/api/v1/files/copy", json={"paths": ["/etc/passwd"], "dest": str(fav)}).status_code == 403
+    assert c.post("/api/v1/files/copy", json={"paths": [str(rec / "dir")], "dest": str(rec / "dir" / "sub")}).status_code == 400
+
+    # cancel a slow (rate-limited) copy: the partial file is removed, source is busy meanwhile
+    eng.config.update(lambda cfg: cfg["files"].update(copy_limit_mbps=8))   # 1 MB/s
+    (fav / "a.mxf").unlink()
+    j = c.post("/api/v1/files/copy", json={"paths": [str(rec / "a.mxf")], "dest": str(fav)}).json()
+    assert wait_for(lambda: done(j["id"])["state"] == "copying" and done(j["id"])["copied"] > 0, 5)
+    assert c.post("/api/v1/files/delete", json={"paths": [str(rec / "a.mxf")]}).json()["results"][0]["ok"] is False
+    listing = c.get("/api/v1/files/list", params={"path": str(rec)}).json()
+    a = next(e for e in listing["entries"] if e["name"] == "a.mxf")
+    assert a["copying"] and not a["recording"]
+    assert c.post(f"/api/v1/files/copy/{j['id']}/cancel").status_code == 200
+    assert wait_for(lambda: done(j["id"])["state"] == "cancelled", 5)
+    assert sorted(os.listdir(fav)) == ["dir"]                       # no a.mxf, no .part left
+    assert c.post("/api/v1/files/copy/clear").json()["cleared"] == 2

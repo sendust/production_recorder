@@ -84,6 +84,9 @@ class FileManager:
             for j in (xs or {}).get("jobs", []):
                 if j["state"] in ("waiting", "copying", "finalizing"):
                     busy.add(os.path.realpath(os.path.join(ch.cfg.get("rec_path", ""), j["file"])))
+        copier = getattr(self.engine, "copier", None)
+        if copier is not None:
+            busy |= copier.active_paths()
         return busy
 
     def _check_not_busy(self, real: str, busy: Optional[set] = None) -> None:
@@ -106,6 +109,8 @@ class FileManager:
         if not os.path.isdir(real):
             raise FileError("폴더가 아닙니다")
         busy = self._busy_paths()
+        copier = getattr(self.engine, "copier", None)
+        copying = copier.active_paths() if copier is not None else set()
         now = time.time()
         entries = []
         with os.scandir(real) as it:
@@ -118,10 +123,11 @@ class FileManager:
                     continue
                 is_dir = e.is_dir(follow_symlinks=False)
                 full = os.path.join(real, e.name)
-                recording = (not is_dir) and (now - st.st_mtime < RECORDING_WINDOW or full in busy)
+                recording = (not is_dir) and full not in copying and \
+                    (now - st.st_mtime < RECORDING_WINDOW or full in busy)
                 entries.append({"name": e.name, "type": "dir" if is_dir else "file",
                                 "size": 0 if is_dir else st.st_size, "mtime": st.st_mtime,
-                                "recording": recording, "busy": full in busy})
+                                "recording": recording, "busy": full in busy, "copying": full in copying})
         try:
             u = shutil.disk_usage(real)
             disk = {"free": u.free, "total": u.total}

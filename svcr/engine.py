@@ -111,6 +111,8 @@ class Engine:
         self.osc = OscServer(self)
         from .files import FileManager
         self.files = FileManager(self)
+        from .filecopy import FileCopier
+        self.copier = FileCopier(self)
         self.config.on_change(self._on_config_change)
 
     # ------------------------------------------------------------------ context for channels
@@ -167,7 +169,7 @@ class Engine:
     def shutdown(self) -> None:
         log.info("engine shutting down (stopping ffmpeg processes gracefully)")
         self._stop.set()
-        for svc in (self.osc, self.scheduler, self.gang, self.sysinfo, self.mtx):
+        for svc in (self.osc, self.scheduler, self.gang, self.sysinfo, self.mtx, self.copier):
             try:
                 svc.stop()
             except Exception:
