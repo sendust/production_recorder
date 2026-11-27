@@ -172,7 +172,10 @@ def build_command(ch: dict, *, record: bool, test: bool, profile: Optional[Codec
         frag = fragmented and profile.fragmentable
         if segmented:
             cmd += ["-f", "segment", "-segment_format", profile.muxer,
-                    "-segment_time", f"{segment_sec:g}", "-strftime", "1"]
+                    "-segment_time", f"{segment_sec:g}", "-strftime", "1",
+                    # every segment is a stand-alone clip starting at 0 (players otherwise show
+                    # segment N as minute N.. of one long recording); timecode still continues
+                    "-reset_timestamps", "1"]
             if frag:
                 cmd += ["-segment_format_options",
                         f"movflags={FRAG_MOVFLAGS}:frag_duration={FRAG_DURATION_US}"]

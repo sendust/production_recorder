@@ -116,6 +116,11 @@ def test_mov_mp4_transfer_binary_copy(engine, codec, fragmented):
         p = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
                             str(nas / f)], capture_output=True, text=True)
         assert p.returncode == 0 and float(p.stdout) > 0, (f, p.stderr)
+        # each segment is its own clip starting at 0, not minute N of the session
+        st = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                             "stream=start_time", "-of", "csv=p=0", str(rec / f)], capture_output=True, text=True)
+        starts = [float(x.strip(",")) for x in st.stdout.split() if x.strip(",")]
+        assert starts and max(starts) < 0.5, (f, st.stdout)
 
 
 @pytest.mark.parametrize("codec,fragmented", [("prores_mov", True), ("xdcamex", True), ("xdcamex", False)])
