@@ -3,6 +3,7 @@ import filecmp
 import json
 import os
 import shutil
+import subprocess
 import time
 
 import pytest
@@ -533,3 +534,123 @@ def test_bmx_probe_and_missing_tool_warning(engine, monkeypatch, caplog):
     meta = {m["method"]: m for m in transfer_mod.available_methods()}
     assert meta["bmx"]["available"] is False and "not found" in meta["bmx"]["detail"]
     assert transfer_mod.create("bmx", "T", logging.getLogger("t"), 1).method == "copy"
+
+
+def test_growing_file_open_end_streaming(engine, tmp_path, monkeypatch):
+    """A file that is still written is served without Content-Length and the body keeps
+    growing until writing stops; seeks get 206 with a placeholder total (ffmpeg reads '*' as 0)."""
+    import threading
+    from fastapi.testclient import TestClient
+    from svcr import files as files_mod, growstream
+    from svcr.api import create_app
+    eng, _, _ = engine
+    monkeypatch.setattr(growstream, "GROW_IDLE", 0.6)
+    monkeypatch.setattr(growstream, "POLL", 0.05)
+    monkeypatch.setattr(files_mod, "RECORDING_WINDOW", 0.8)
+    fav = tmp_path / "fav"
+    fav.mkdir()
+    clip = fav / "grow.ts"
+    first = bytes(range(256)) * 4
+    clip.write_bytes(first)
+    c = TestClient(create_app(eng))
+    assert c.put("/api/v1/files/favorites", json=[{"name": "F", "path": str(fav)}]).status_code == 200
+    url = "/api/v1/files/raw" + str(clip)
+    more = [bytes([i]) * 3000 for i in range(1, 4)]
+
+    def writer():
+        for m in more:
+            time.sleep(0.3)
+            with open(clip, "ab") as f:
+                f.write(m)
+    h = c.head(url)
+    assert h.status_code == 200 and "content-length" not in h.headers and h.headers["accept-ranges"] == "bytes"
+    t = threading.Thread(target=writer)
+    t.start()
+    r = c.get(url, headers={"Range": "bytes=0-"})          # what ffmpeg / mpv send first
+    t.join()
+    full = first + b"".join(more)
+    assert r.status_code == 200 and "content-length" not in r.headers
+    assert r.content == full                                # data written after the request started
+
+    # seek while still growing
+    os.utime(clip, None)
+    with open(clip, "ab") as f:
+        f.write(b"Z" * 100)
+    full += b"Z" * 100
+    r = c.get(url, headers={"Range": "bytes=1000-"})
+    assert r.status_code == 206 and r.content == full[1000:]
+    assert r.headers["content-range"] == f"bytes 1000-{growstream.BIG - 1}/{growstream.BIG}"
+
+    # finished: an ordinary file response again (size known, closed ranges)
+    old = time.time() - 60
+    os.utime(clip, (old, old))
+    r = c.get(url)
+    assert r.status_code == 200 and int(r.headers["content-length"]) == len(full)
+    r = c.get(url + "?download=1")
+    assert r.headers["content-disposition"].startswith("attachment") and r.content == full
+    assert growstream.parse_range("bytes=5-9") == (5, 9) and growstream.parse_range("bytes=-5") == (None, None)
+
+
+def test_rdd9_detection_and_rewrap_job(engine, tmp_path):
+    from fastapi.testclient import TestClient
+    from svcr.api import create_app
+    from svcr.transfer.bmx import BmxTranswrapTransfer as Bmx
+    eng, rec, _ = engine
+    fm = eng.files
+    rec.mkdir(exist_ok=True)
+    label = bytes.fromhex("060e2b34040101030401020201040300")
+    prores = bytes.fromhex("060e2b34040101030401020203060400")
+    (rec / "x.mxf").write_bytes(b"\0" * 5000 + label + b"\0" * 100)
+    (rec / "p.mxf").write_bytes(b"\0" * 5000 + prores + b"\0" * 100)
+    (rec / "x.ts").write_bytes(label)
+    late = rec / "late.mxf"                                   # label beyond the header scan
+    late.write_bytes(b"\0" * (300 * 1024) + label)
+    old = time.time() - 60
+    for f in ("x.mxf", "p.mxf", "x.ts", "late.mxf"):
+        os.utime(rec / f, (old, old))
+    assert fm.rdd9_ok(str(rec / "x.mxf")) and not fm.rdd9_ok(str(rec / "p.mxf"))
+    assert not fm.rdd9_ok(str(rec / "x.ts")) and not fm.rdd9_ok(str(late))
+    flags = {e["name"]: e["rdd9"] for e in fm.list(str(rec))["entries"]}
+    assert flags["x.mxf"] and not flags["p.mxf"] and not flags["x.ts"]
+    if not Bmx.available:
+        pytest.skip("bmxtranswrap not installed")
+    fav = tmp_path / "fav"
+    fav.mkdir()
+    c = TestClient(create_app(eng))
+    assert c.put("/api/v1/files/favorites", json=[{"name": "F", "path": str(fav)}]).status_code == 200
+    r = c.post("/api/v1/files/rdd9", json={"paths": [str(rec / "p.mxf")], "dest": str(fav)})
+    assert r.status_code == 400 and "RDD9" in r.json()["detail"]
+    # a real recording (TEST source through the recorder's XDCAM50 pipeline): bmx is strict
+    # about the audio layout, and a hand-made lavfi clip with one track is refused by it
+    eng.command(1, "test_on")
+    eng.command(1, "rec_start")
+    assert wait_for(lambda: len([p for p in rec.glob("*.mxf") if p.name not in ("x.mxf", "p.mxf", "late.mxf")]) >= 2, 40)
+    eng.command(1, "rec_stop")
+    assert wait_for(lambda: eng.channel(1).snapshot()["state"] in ("STOPPED", "MONITOR"), 20)
+    clip = sorted(p for p in rec.glob("*.mxf") if p.name not in ("x.mxf", "p.mxf", "late.mxf"))[0]
+    os.utime(clip, (old, old))
+    assert fm.rdd9_ok(str(clip))
+    r = c.post("/api/v1/files/rdd9", json={"paths": [str(clip)], "dest": str(fav)})
+    assert r.status_code == 200 and r.json()["kind"] == "rdd9", r.text
+    assert wait_for(lambda: c.get("/api/v1/files/copy").json()[-1]["state"] in ("done", "error"), 30)
+    job = c.get("/api/v1/files/copy").json()[-1]
+    assert job["state"] == "done", job
+    out = fav / clip.name
+    assert out.exists() and not any(p.name.endswith(".svcr-part") for p in fav.iterdir())
+    pr = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format_tags=product_name:stream=codec_name",
+                         "-of", "compact", str(out)], capture_output=True, text=True).stdout
+    assert "mpeg2video" in pr and "bmx" in pr
+    # same name already there -> refused, nothing overwritten
+    r = c.post("/api/v1/files/rdd9", json={"paths": [str(clip)], "dest": str(fav)})
+    assert r.status_code == 409
+
+
+def test_build_info_in_info_and_status(engine):
+    from svcr.buildinfo import BUILD
+    eng, _, _ = engine
+    assert eng.info()["build"] is BUILD and eng.status_compact()["host"]["build"] is BUILD
+    assert set(BUILD) >= {"commit", "short", "date", "dirty", "started"}
+    if BUILD["commit"]:
+        assert len(BUILD["commit"]) == 40 and BUILD["date"][:2] == "20"
+    st = eng.status_compact()
+    assert "whep_port" in st["host"] and all("preview" in ch and "pid" in ch for ch in st["channels"])

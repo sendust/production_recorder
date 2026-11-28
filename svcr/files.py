@@ -14,12 +14,18 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import time
 from typing import Dict, List, Optional
 
 log = logging.getLogger("svcr.files")
 RECORDING_WINDOW = 2.0   # seconds: mtime this recent => file is being recorded
+# MXF picture essence coding label MPEG-2 422P@HL Long GOP (XDCAM HD422), any UL version byte:
+# the essence bmxtranswrap -t rdd9 accepts from our recordings. It sits in the header
+# metadata, so reading the first RDD9_SCAN bytes is enough even for a 100 GB file.
+RDD9_LABEL = re.compile(rb"\x06\x0e\x2b\x34\x04\x01\x01.\x04\x01\x02\x02\x01\x04\x03\x00", re.S)
+RDD9_SCAN = 256 * 1024
 
 
 class FileError(Exception):
@@ -45,6 +51,29 @@ def who(client: str) -> str:
 class FileManager:
     def __init__(self, engine):
         self.engine = engine
+        self._rdd9: Dict[str, tuple] = {}    # realpath -> (size, mtime, ok)
+
+    def rdd9_ok(self, real: str, st: Optional[os.stat_result] = None) -> bool:
+        """Can `bmxtranswrap -t rdd9` rewrap this file? MXF with MPEG-2 422P@HL Long GOP video.
+        Cached per (size, mtime), so the 2 s explorer refresh doesn't re-read the headers."""
+        if not real.lower().endswith(".mxf"):
+            return False
+        try:
+            st = st or os.stat(real)
+        except OSError:
+            return False
+        hit = self._rdd9.get(real)
+        if hit and hit[0] == st.st_size and hit[1] == st.st_mtime:
+            return hit[2]
+        try:
+            with open(real, "rb") as f:
+                ok = bool(RDD9_LABEL.search(f.read(RDD9_SCAN)))
+        except OSError:
+            ok = False
+        if len(self._rdd9) > 5000:
+            self._rdd9.clear()
+        self._rdd9[real] = (st.st_size, st.st_mtime, ok)
+        return ok
 
     # ------------------------------------------------------------------ roots / paths
     def roots(self) -> List[dict]:
@@ -132,7 +161,10 @@ class FileManager:
                     (now - st.st_mtime < RECORDING_WINDOW or full in busy)
                 entries.append({"name": e.name, "type": "dir" if is_dir else "file",
                                 "size": 0 if is_dir else st.st_size, "mtime": st.st_mtime,
-                                "recording": recording, "busy": full in busy, "copying": full in copying})
+                                "recording": recording, "busy": full in busy, "copying": full in copying,
+                                # finished XDCAM HD422 MXF: the explorer's "RDD9 변환" button
+                                "rdd9": (not is_dir and not recording and full not in busy
+                                         and self.rdd9_ok(full, st))})
         try:
             u = shutil.disk_usage(real)
             disk = {"free": u.free, "total": u.total}
@@ -238,6 +270,17 @@ class FileManager:
         if not os.path.isfile(real):
             raise FileError("파일이 아닙니다", 404)
         return real
+
+    def is_growing(self, real: str) -> bool:
+        """Still being written: a channel's current recording, or written to within
+        RECORDING_WINDOW (e.g. a transfer target). Copy jobs write hidden part files."""
+        for s in self.engine.channels_snapshot():
+            if s.get("current_file") and os.path.realpath(s["current_file"]) == real:
+                return True
+        try:
+            return time.time() - os.path.getmtime(real) < RECORDING_WINDOW
+        except OSError:
+            return False
 
     # ------------------------------------------------------------------ browse (folders only)
     @staticmethod

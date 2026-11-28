@@ -201,7 +201,9 @@ class Card {
         j.limit_mbps && j.state !== "done" ? el("span", { class: "xfer-lim", title: "녹화 중에 켠 전송: 속도 제한 (설정 > 녹화)" },
           `제한 ${j.limit_mbps} Mbps`) : null,
         j.error ? el("span", { style: "color:#ff6b6b" }, j.error) : null),
-        el("div", { class: "xfer" }, el("i", { style: `width:${j.pct}%` })));
+        // light sweep while the transfer is running (waiting for data / copying / finalizing)
+        el("div", { class: "xfer" + (["waiting", "copying", "finalizing"].includes(j.state) ? " active" : "") },
+          el("i", { style: `width:${j.pct}%` })));
     }
     this.reasonEl.textContent = [s.reason, s.pending].filter(Boolean).join(" · ");
     // never overwrite what the operator is typing
@@ -334,6 +336,8 @@ function renderChannels(list) {
     c.update(s);
   });
   if (!list.length) grid.innerHTML = '<div class="muted">활성화된 채널이 없습니다. <a href="/settings">설정</a>에서 채널을 추가하세요.</div>';
+  const recN = list.filter(s => s.state === "RECORDING").length;
+  document.getElementById("chCount").textContent = `${list.length}채널${recN ? ` · 녹화 ${recN}` : ""}`;
 }
 
 // ------------------------------------------------------------------ log
@@ -514,6 +518,7 @@ async function boot() {
     S.info = await api("GET", "/api/v1/info");
     S.whepPort = S.info.mediamtx.whep_port;
     document.getElementById("hostname").textContent = S.info.name;
+    document.getElementById("build").replaceChildren(buildBadge(S.info.build, "build"));
     document.title = `${S.info.name} — SVCR`;
   } catch { /* server down */ }
   const sys = window.__sys = new SysPanel(document.getElementById("sysBody"));

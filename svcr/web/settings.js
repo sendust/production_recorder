@@ -260,6 +260,7 @@ async function load() {
   try { DEVICES = await api("GET", "/api/v1/devices/decklink"); } catch { DEVICES = []; }
   try { for (const s of await api("GET", "/api/v1/channels")) LIVE[s.id] = s; } catch { /* ignore */ }
   document.getElementById("hostname").textContent = CFG.server.name;
+  showBuild("build");
   document.getElementById("errors").innerHTML = "";
   renderChannels(); renderGlobal(); setDirty(false);
 }

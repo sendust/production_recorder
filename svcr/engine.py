@@ -22,6 +22,8 @@ import time
 from typing import Dict, Iterable, List, Optional, Union
 
 from . import transfer as transfer_mod
+from .buildinfo import BUILD
+from .transfer.bmx import BmxTranswrapTransfer
 from .channel import Channel
 from .config import ConfigError, ConfigStore, StateStore
 from .events import EventHub
@@ -302,12 +304,13 @@ class Engine:
     def info(self) -> dict:
         srv = self.config.section("server")
         m = self.config.section("mediamtx")
-        return {"name": srv["name"], "version": VERSION, "uptime": time.time() - self.started_at,
+        return {"name": srv["name"], "version": VERSION, "build": BUILD, "uptime": time.time() - self.started_at,
                 "nvenc": self.nvenc.status(), "mediamtx": {**self.mtx.status(), "whep_port": m["whep_port"]},
                 "transfer_method": self.config.section("recording").get("transfer_method", "copy"),
                 "transfer_effective": transfer_mod.effective(
                     self.config.section("recording").get("transfer_method", "copy")),
                 "transfer_warning": self.transfer_warning(),
+                "bmx": {"available": BmxTranswrapTransfer.available, "detail": BmxTranswrapTransfer.detail},
                 "osc": {"enabled": self.osc.enabled, "port": self.osc.port}}
 
     def status_compact(self) -> dict:
@@ -315,10 +318,11 @@ class Engine:
         chans = [{k: s.get(k) for k in ("id", "name", "state", "reason", "record", "monitor", "test",
                                          "transfer", "transfer_allowed", "codec", "codec_label",
                                          "target_path", "rec_started", "rec_elapsed", "current_file",
-                                         "tag", "session_tag", "owner")}
+                                         "tag", "session_tag", "owner", "pid", "preview")}
                  for s in self.channels_snapshot()]
         sysi = self.sysinfo.summary()
-        return {"host": {"name": self.host_name, "version": VERSION}, "channels": chans,
+        return {"host": {"name": self.host_name, "version": VERSION, "build": BUILD,
+                         "whep_port": self.config.section("mediamtx")["whep_port"]}, "channels": chans,
                 "sys": {"cpu": sysi.get("cpu"), "mem": sysi.get("mem"),
                         "gpus": [{"util": g.get("util"), "enc": g.get("enc")} for g in (sysi.get("gpus") or [])],
                         "disks": [{"paths": d["paths"], "roles": d.get("roles", []), "free": d["free"],

@@ -3,6 +3,7 @@
 
 const SEL = new Set(lsGet("gang.sel", []));   // "hostId|channelId"
 let HOSTS = [], GCFG = { hosts: [] };
+let LIVE_ON = lsGet("gang.live", false);    // live view: preview video + level meters under each tile
 const key = (h, c) => `${h}|${c}`;
 const saveSel = () => {
   lsSet("gang.sel", [...SEL]); document.getElementById("selCount").textContent = `선택 ${SEL.size}채널`;
@@ -31,16 +32,28 @@ function hostSys(h) {
   return el("div", { class: "mini" }, ...kids);
 }
 
+// Tiles and host sections are kept across renders and updated in place: the status arrives
+// every second, and moving a playing <video> (live view) in the DOM makes Chrome pause it.
+const TILES = new Map();   // "host|channel" -> {node, body}
+const HOSTN = new Map();   // host id -> {sec, hd, sys, tiles}
+
 function tile(h, c) {
   const k = key(h.id, c.id);
   const rec = c.state === "RECORDING";
-  const t = el("div", { class: `tile ${c.state}${SEL.has(k) ? " sel" : ""}`, onclick: () => {
-    SEL.has(k) ? SEL.delete(k) : SEL.add(k); saveSel(); render();
-  } },
+  let t = TILES.get(k);
+  if (!t) {
+    t = { node: el("div", { onclick: () => { SEL.has(k) ? SEL.delete(k) : SEL.add(k); saveSel(); render(); } }),
+          body: el("div", { class: "tbody" }) };
+    t.node.append(t.body);
+    TILES.set(k, t);
+  }
+  t.seen = true;
+  t.node.className = `tile ${c.state}${SEL.has(k) ? " sel" : ""}`;
+  t.body.replaceChildren(...[
     el("div", { class: "nm" }, el("input", { type: "checkbox", checked: SEL.has(k) || null }), c.name,
       el("span", { class: "muted mono" }, `#${c.id}`), el("span", { class: "grow" }),
       el("span", { class: `state ${c.state}` }, { RECORDING: "REC", MONITOR: "MON", STOPPED: "STOP" }[c.state] || c.state)),
-    el("div", { class: "mono", style: rec ? "color:#ff5b61;font-weight:700" : "" }, rec ? fmt.dur(c.rec_elapsed) : "--:--:--"),
+    el("div", { class: "tc mono" + (rec ? " on" : "") }, rec ? fmt.dur(c.rec_elapsed) : "--:--:--"),
     el("div", { class: "bdg" },
       el("span", {}, c.codec_label || c.codec),
       el("span", { class: c.monitor ? "on" : "" }, "입력확인"),
@@ -51,31 +64,80 @@ function tile(h, c) {
       rec && c.session_tag && c.session_tag !== c.tag ? el("span", { class: "muted" }, ` (녹화: ${c.session_tag})`) : null),
     el("div", { class: "muted mono", style: "font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap",
       title: c.target_path || "" }, `→ ${c.target_path || "-"}`),
-    c.reason ? el("div", { style: "font-size:11px;color:var(--warn)" }, c.reason) : null);
-  return t;
+    c.reason ? el("div", { style: "font-size:11px;color:var(--warn)" }, c.reason) : null].filter(Boolean));
+  // live view below the status (same width, only taller); appended once, never moved
+  if (LIVE_ON) {
+    const lv = liveNode(h, c);
+    if (lv.parentNode !== t.node) t.node.append(lv);
+  } else if (t.node.children.length > 1) t.node.lastChild.remove();
+  return t.node;
+}
+
+// put `node` at position idx of parent without touching nodes that are already in place
+function place(parent, node, idx) {
+  if (parent.children[idx] !== node) parent.insertBefore(node, parent.children[idx] || null);
+}
+
+// the tile's persistent LiveView, pointed at the channel's preview on its own host's MediaMTX
+function liveNode(h, c) {
+  const v = liveView(key(h.id, c.id));
+  let base = null;
+  try {
+    const u = new URL(h.url);
+    if (h.host && h.host.whep_port) base = `${location.protocol === "https:" ? "https:" : u.protocol}//${u.hostname}:${h.host.whep_port}`;
+  } catch { /* bad url */ }
+  const on = h.online && c.preview && c.preview.active && (c.state === "MONITOR" || c.state === "RECORDING");
+  const note = !h.online ? "오프라인" : !base ? "프리뷰 정보 없음 (호스트 버전 확인)"
+    : c.preview && c.preview.paths ? (c.state === "STOPPED" ? "입력확인 꺼짐" : "프리뷰 없음") : "프리뷰 정보 없음 (호스트 버전 확인)";
+  v.set(base, c.preview && c.preview.paths, c.pid, on, note);
+  return v.node;
 }
 
 function render() {
   const root = document.getElementById("hosts");
-  root.innerHTML = "";
-  if (!HOSTS.length) root.append(el("div", { class: "muted" }, "등록된 호스트가 없습니다. '+ 호스트 등록' 으로 추가하세요."));
-  for (const h of HOSTS) {
-    const sec = el("section", { class: "panel host" + (h.online ? "" : " offline") },
-      el("div", { class: "hd" },
-        el("span", { class: "pill " + (h.online ? "ok" : "bad") }, h.online ? "ONLINE" : "OFFLINE"),
-        el("span", { class: "lbl" }, h.label),
-        el("a", { href: h.url, target: "_blank", class: "mono" }, h.url),
-        h.latency_ms !== null && h.latency_ms !== undefined ? el("span", { class: "muted" }, `${h.latency_ms} ms`) : null,
-        el("span", { class: "grow" }),
-        el("button", { class: "small", onclick: () => {
-          const ks = h.channels.map(c => key(h.id, c.id)); const all = ks.every(k => SEL.has(k));
-          ks.forEach(k => all ? SEL.delete(k) : SEL.add(k)); saveSel(); render();
-        } }, "이 호스트 선택"),
-        el("button", { class: "small", onclick: () => editHost(h.id) }, "편집"),
-        el("button", { class: "small danger", onclick: () => removeHost(h.id) }, "삭제")),
-      el("div", { class: "bd" }, hostSys(h), el("div", { class: "tiles" }, ...h.channels.map(c => tile(h, c)))));
-    root.append(sec);
-  }
+  let empty = root.querySelector(":scope > .empty");
+  if (!HOSTS.length) {
+    if (!empty) root.append(el("div", { class: "muted empty" }, "등록된 호스트가 없습니다. '+ 호스트 등록' 으로 추가하세요."));
+  } else if (empty) empty.remove();
+  for (const t of TILES.values()) t.seen = false;
+  const hostIds = new Set(HOSTS.map(h => h.id));
+  for (const [id, hn] of HOSTN) if (!hostIds.has(id)) { hn.sec.remove(); HOSTN.delete(id); }
+  HOSTS.forEach((h, hi) => {
+    let hn = HOSTN.get(h.id);
+    if (!hn) {
+      hn = { sec: el("section"), hd: el("div", { class: "hd" }), sys: el("div"), tiles: el("div") };
+      hn.sec.append(hn.hd, el("div", { class: "bd" }, hn.sys, hn.tiles));
+      HOSTN.set(h.id, hn);
+    }
+    hn.sec.className = "panel host" + (h.online ? "" : " offline");
+    hn.hd.replaceChildren(...[
+      el("span", { class: "pill " + (h.online ? "ok" : "bad") }, h.online ? "ONLINE" : "OFFLINE"),
+      el("span", { class: "lbl" }, h.label),
+      el("a", { href: h.url, target: "_blank", class: "mono" }, h.url),
+      h.host && h.host.build ? buildBadge(h.host.build) : null,
+      h.latency_ms !== null && h.latency_ms !== undefined ? el("span", { class: "muted" }, `${h.latency_ms} ms`) : null,
+      el("span", { class: "grow" }),
+      el("button", { class: "small", onclick: () => {
+        const ks = h.channels.map(c => key(h.id, c.id)); const all = ks.every(k => SEL.has(k));
+        ks.forEach(k => all ? SEL.delete(k) : SEL.add(k)); saveSel(); render();
+      } }, "이 호스트 선택"),
+      el("button", { class: "small", onclick: () => editHost(h.id) }, "편집"),
+      el("button", { class: "small danger", onclick: () => removeHost(h.id) }, "삭제")].filter(Boolean));
+    hn.sys.replaceChildren(hostSys(h));
+    hn.tiles.className = "tiles" + (LIVE_ON ? " live" : "");
+    h.channels.forEach((c, ci) => place(hn.tiles, tile(h, c), ci));
+    place(root, hn.sec, hi);
+  });
+  for (const [k, t] of TILES) if (!t.seen) { t.node.remove(); TILES.delete(k); }
+  if (LIVE_ON) liveSweep();
+}
+
+function setLive(on) {
+  LIVE_ON = on; lsSet("gang.live", on);
+  document.getElementById("liveChk").checked = on;
+  if (!on) liveCloseAll();
+  else if (!LIVE.raf) LIVE.raf = requestAnimationFrame(liveLoop);
+  render();
 }
 
 function targets() {
@@ -173,9 +235,11 @@ function setTheme(t) {
 // boot ------------------------------------------------------------------------------
 (async function boot() {
   clockTick(document.getElementById("clock"));
+  showBuild("build");
+  document.getElementById("liveChk").onchange = e => setLive(e.target.checked);
   const r = await api("GET", "/api/v1/gang");
   HOSTS = r.hosts; GCFG = r.config;
-  saveSel(); render();
+  saveSel(); setLive(LIVE_ON);
   subscribe(["gang"], { gang: hosts => { HOSTS = hosts; render(); updateScopeNote(); } });
   setInterval(async () => { try { GCFG = (await api("GET", "/api/v1/gang")).config; } catch { /* ignore */ } }, 10000);
   setTheme(lsGet("gang.theme", "dark"));

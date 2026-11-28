@@ -12,10 +12,11 @@ import time
 from typing import Any, List, Optional, Union
 
 from fastapi import Body, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from . import growstream
 from . import transfer as transfer_mod
 from .codecs import PRORES_PROFILES, codec_catalog
 from .config import ConfigError
@@ -237,13 +238,33 @@ def create_app(engine) -> FastAPI:
                    ".ts": "video/mp2t", ".m2ts": "video/mp2t", ".wav": "audio/wav"}
 
     @app.api_route("/api/v1/files/raw/{path:path}", methods=["GET", "HEAD"], tags=["files"])
-    def file_raw(path: str):
+    def file_raw(path: str, request: Request, download: bool = False):
         """Stream a clip with HTTP Range support (seekable in mpv / VLC / ffplay).
-        Usage: `mpv http://host:port/api/v1/files/raw/mnt/rec/clip.mxf`"""
+        Usage: `mpv http://host:port/api/v1/files/raw/mnt/rec/clip.mxf`
+        A file that is still being recorded is served "open end": no Content-Length, and
+        the body keeps growing with the recording (see growstream.py).
+        `?download=1`: Content-Disposition attachment (browser download)."""
         real = _files(engine.files.open_for_read, "/" + path.lstrip("/"))
         ext = os.path.splitext(real)[1].lower()
-        return FileResponse(real, media_type=MEDIA_TYPES.get(ext, "application/octet-stream"),
-                            content_disposition_type="inline", filename=os.path.basename(real))
+        mtype = MEDIA_TYPES.get(ext, "application/octet-stream")
+        start, end = growstream.parse_range(request.headers.get("range"))
+        if not download and end is None and engine.files.is_growing(real) and \
+                (start is None or start <= os.path.getsize(real)):
+            if request.method == "HEAD":
+                r = Response(status_code=200, media_type=mtype, headers={"Accept-Ranges": "bytes"})
+                del r.headers["content-length"]     # size unknown, not 0
+                return r
+            body = growstream.follow(real, start or 0, lambda: engine.files.is_growing(real))
+            if not start:
+                return StreamingResponse(body, status_code=200, media_type=mtype,
+                                         headers={"Accept-Ranges": "bytes", "Cache-Control": "no-store"})
+            return StreamingResponse(body, status_code=206, media_type=mtype, headers={
+                "Accept-Ranges": "bytes", "Cache-Control": "no-store",
+                "Content-Range": f"bytes {start}-{growstream.BIG - 1}/{growstream.BIG}"})
+        if download:
+            log.info("files: download %s %s", real, who(_client(request)))
+        return FileResponse(real, media_type=mtype, filename=os.path.basename(real),
+                            content_disposition_type="attachment" if download else "inline")
 
     @app.get("/api/v1/files/list", tags=["files"])
     def file_list(path: str):
@@ -274,6 +295,14 @@ def create_app(engine) -> FastAPI:
         """Queue a copy: `{"paths": [...files or folders...], "dest": "/folder"}`.
         Never overwrites; refuses files being recorded or transferred."""
         return _files(engine.copier.submit, list(body.get("paths") or []), body.get("dest", ""),
+                      _client(request))
+
+    @app.post("/api/v1/files/rdd9", tags=["files"])
+    def file_rdd9(request: Request, body: dict = Body(...)):
+        """Queue an RDD9 rewrap: `{"paths": [...mxf files...], "dest": "/folder"}`.
+        Each file (MPEG-2 422P@HL Long GOP MXF, not being recorded) is rewrapped with
+        `bmxtranswrap -t rdd9` into dest under the same name. Same queue / SSE topic as copies."""
+        return _files(engine.copier.submit_rdd9, list(body.get("paths") or []), body.get("dest", ""),
                       _client(request))
 
     @app.post("/api/v1/files/copy/{job_id}/cancel", tags=["files"])

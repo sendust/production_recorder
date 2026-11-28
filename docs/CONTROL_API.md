@@ -71,7 +71,7 @@ GET /api/v1/tally?format=json -> {"1":"REC","2":"MON","3":"STOP"}
 
 | method | path | body | 설명 |
 |---|---|---|---|
-| GET | `/api/v1/info` | | 호스트 이름, 버전, NVENC, MediaMTX, OSC 포트 |
+| GET | `/api/v1/info` | | 호스트 이름, 버전, `build`(실행 중인 백엔드 git commit/날짜, 수정 여부, 서버 시작 시각), NVENC, MediaMTX, bmx, OSC 포트 |
 | GET | `/api/v1/status` | | 간단한 호스트+채널 상태 (gang 이 사용) |
 | GET | `/api/v1/channels` | | 채널 전체 상세 상태 |
 | GET | `/api/v1/channels/{id}` | | 채널 하나 |
@@ -89,18 +89,30 @@ GET /api/v1/tally?format=json -> {"1":"REC","2":"MON","3":"STOP"}
 
 | 메서드 | 경로 | 설명 |
 |---|---|---|
-| GET/HEAD | `/api/v1/files/raw/<절대경로>` | 클립 스트리밍 (HTTP Range, 206). rec_path·즐겨찾기 안의 파일만 |
+| GET/HEAD | `/api/v1/files/raw/<절대경로>` | 클립 스트리밍 (HTTP Range, 206). rec_path·즐겨찾기 안의 파일만. `?download=1` 이면 `Content-Disposition: attachment` (브라우저 다운로드, 감사 로그) |
 | GET | `/api/v1/files/favorites` | 즐겨찾기 목록 `[{name, path, exists}]` |
 | PUT | `/api/v1/files/favorites` | 목록 통째로 교체 `[{"name": "NAS", "path": "/mnt/nas"}]` |
 | GET | `/api/v1/devices/decklink/formats?device=<이름>` | DeckLink 모델이 지원하는 입력 포맷 |
 | POST | `/api/v1/files/copy` | 복사 작업 추가 `{"paths": ["/rec/a.mxf", "/rec/dir"], "dest": "/mnt/nas/x"}`. 덮어쓰기 없음(409), 녹화/전송 중 파일 거부(409), 공간 부족 507 |
 | GET | `/api/v1/files/copy` | 복사 작업 목록 (진행률 `pct`, `rate_mbps`, `eta`, `files_done/files_total`, `state`: queued/copying/done/error/cancelled). SSE 토픽 `filecopy` 로도 받음 |
-| POST | `/api/v1/files/copy/<id>/cancel` | 복사 취소 (진행 중이던 파일만 지움) |
+| POST | `/api/v1/files/rdd9` | RDD9 변환 작업 추가 `{"paths": ["/rec/a.mxf"], "dest": "/mnt/nas/x"}`: `bmxtranswrap -t rdd9` 로 다시 감싸 dest 에 같은 이름으로 저장. MPEG-2 422P@HL Long GOP MXF 만(400), bmxtranswrap 없으면 503, 같은 이름 409. 복사와 같은 작업 목록(`kind: "rdd9"`) |
+| POST | `/api/v1/files/copy/<id>/cancel` | 복사 / 변환 취소 (진행 중이던 파일만 지움) |
 | POST | `/api/v1/files/copy/clear` | 끝난 작업 목록 지우기 |
 
 파일 작업(폴더 만들기·이름 바꾸기·이동·삭제·복사 추가/완료/실패/취소·목록 지우기·즐겨찾기 변경)은 모두 감사 로그로 남습니다. 각 줄에 대상 경로와 요청한 클라이언트 IP 가 들어가고, 거부된 요청은 사유와 함께 WARNING 으로 남습니다.
 예: `files: delete /mnt/raid0/a.mxf (client 10.0.0.21)`, `copy #3 done: … -> /mnt/nas (client 10.0.0.21)`.
-재생(`files/raw`) 요청은 플레이어가 구간마다 요청을 보내므로 기록하지 않습니다.
+재생(`files/raw`) 요청은 플레이어가 구간마다 요청을 보내므로 기록하지 않습니다(`?download=1` 다운로드만 기록).
+
+**녹화 중인 파일 (open end)**: 아직 기록 중인 파일(채널의 현재 파일, 또는 2초 안에 수정됨)은 열 때의 크기에서 끝나지 않게 보냅니다.
+
+| 요청 | 응답 |
+|---|---|
+| Range 없음 / `bytes=0-` | `200`, Content-Length 없음, `Accept-Ranges: bytes`. 녹화가 늘어나는 만큼 계속 보내고, 녹화가 끝나고 10초 동안 더 쓰이지 않으면 끝 |
+| `bytes=N-` (N>0, 구간 탐색) | `206`, `Content-Range: bytes N-(2^50-1)/2^50`. 전체 크기 자리에 `*` 를 쓰면 ffmpeg(mpv)가 크기 0 으로 읽고 바로 멈추므로 큰 값을 씀. 본문은 마찬가지로 녹화가 끝나면 끝 |
+| `bytes=N-M` (닫힌 구간) | 지금 파일 기준 일반 206 |
+| HEAD | `200`, Content-Length 없음 |
+
+mpv 로 확인: 열 때 1.5초 분량이던 파일이 녹화를 따라 끝까지 재생되고, `duration` 이 계속 늘어나며, 앞/뒤 탐색도 됩니다.
 
 ## 4. OSC (UDP, 기본 포트 9000)
 

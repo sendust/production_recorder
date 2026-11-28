@@ -11,6 +11,7 @@
 <header class="top">
   <h1 id="hostname">SVCR</h1>
   <span class="clock" id="clock"></span>
+  <span id="build"></span>
   <span id="pills" class="row"></span>
   <span class="grow"></span>
   <button class="rec" id="recAll">REC ALL</button>
@@ -21,24 +22,27 @@
   <nav><a href="/settings" target="svcr_settings">설정</a><a href="/gang" target="svcr_gang">Gang</a></nav>
 </header>
 <main>
-  <section class="panel" id="sysPanel">
+  <section class="panel zone zone-sys" id="sysPanel">
     <div class="hd">시스템 <span class="grow"></span>
       <button class="small" id="sysWin" title="시간 그래프 범위">범위: 1분</button>
       <button class="small" id="sysMode">표시: overlay</button>
       <button class="small" id="sysToggle">접기</button></div>
     <div class="bd" id="sysBody"></div>
   </section>
-  <div class="grid" id="grid"></div>
-  <section class="panel" id="schedPanel" style="margin-top:12px">
+  <section class="panel zone zone-ch" id="chPanel">
+    <div class="hd">채널 <span class="muted" id="chCount"></span></div>
+    <div class="bd"><div class="grid" id="grid"></div></div>
+  </section>
+  <section class="panel zone zone-sched" id="schedPanel">
     <div class="hd">예약 녹화 (SCHEDULER) <span class="mono" id="schedClock" style="color:#9ccc65"></span>
       <span class="grow"></span><button class="small" id="schedToggle">접기</button></div>
     <div class="bd" id="schedBody"></div>
   </section>
-  <section class="panel" id="filesPanel" style="margin-top:12px">
+  <section class="panel zone zone-files" id="filesPanel">
     <div class="hd">파일 탐색기 <span class="grow"></span><button class="small" id="filesToggle">접기</button></div>
     <div class="bd" id="filesBody"></div>
   </section>
-  <section class="panel" id="logPanel" style="margin-top:12px">
+  <section class="panel zone zone-log" id="logPanel">
     <div class="hd">로그 <span class="grow"></span>
       <button class="small" id="logFollow" title="새 로그가 오면 항상 맨 아래로 스크롤">FOLLOW ON</button>
       <button class="small" id="logCopy" title="화면의 로그 전체를 클립보드로 복사">COPY</button>

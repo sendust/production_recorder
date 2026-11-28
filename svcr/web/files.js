@@ -7,13 +7,18 @@
 // Keyboard (list focused): ↑↓ move, Shift+↑↓ extend, Space select, Enter open folder,
 // Backspace parent, Delete delete, F2 rename, F5 copy to the lower pane, Ctrl+A all, Esc clear.
 // Copy (upper -> lower pane): "▼ 아래로 복사" button, F5, or drag rows onto the lower pane.
-// The server runs copies one at a time; progress arrives on the SSE topic "filecopy".
+// "RDD9 변환": finished XDCAM HD422 MXF (entry.rdd9) rewrapped by bmxtranswrap -t rdd9 into the
+// lower pane's folder. The server runs copies / rewraps one at a time; progress arrives on
+// the SSE topic "filecopy". "⬇ 다운로드": selected files through the browser (one download each).
+// A clip that is still being recorded plays "open end" in mpv / VLC: the server keeps the
+// HTTP response open and sends the new data as the recording grows.
 
 const FX_SORTS = [
   ["mtime_desc", "최근 수정 순"], ["mtime_asc", "오래된 순"], ["name_asc", "이름 ↑"], ["name_desc", "이름 ↓"],
   ["size_desc", "크기 큰 순"], ["size_asc", "크기 작은 순"],
 ];
-const FX = { panes: [], dragging: false, timer: null, jobs: [], jobsBox: null, doneSeen: new Set() };
+const FX = { panes: [], dragging: false, timer: null, jobs: [], jobsBox: null, doneSeen: new Set(),
+  bmx: { available: false, detail: "" } };
 const FX_DRAG_TYPE = "application/x-svcr-paths";
 
 function fxTime(t) {
@@ -60,6 +65,8 @@ class FxPane {
       url: b("재생 URL 복사", () => this.copyUrl(), "", "mpv / VLC 에서 열 수 있는 HTTP 주소 (구간 탐색 가능)"),
       copy: this.kind === "rec" ? b("▼ 아래로 복사", () => this.copyDown(), "primary",
         "선택한 파일/폴더를 아래 창(즐겨찾기)의 현재 폴더로 복사 (F5, 또는 아래 창으로 끌어다 놓기)") : null,
+      rdd9: this.kind === "rec" ? b("▼ RDD9 변환", () => this.rdd9Down(), "rdd9btn") : null,
+      dl: b("⬇ 다운로드", () => this.download(), "", "선택한 파일을 이 브라우저로 다운로드 (여러 개 선택 가능, 폴더 제외)"),
       refresh: b("새로고침", () => this.load()),
     };
     const favBtns = this.kind === "fav" ? [
@@ -70,11 +77,12 @@ class FxPane {
     this.tbody = el("tbody");
     this.wrap = el("div", { class: "fx-wrap", tabindex: 0 },
       el("table", { class: "fx" }, el("thead", {}, el("tr", {}, el("th", { style: "width:24px" }, this.allChk),
-        ...[["name", "이름"], ["size", "크기"], ["mtime", "수정 시각"]].map(([k, l]) => el("th", {
+        ...(this.ths = [["name", "이름"], ["size", "크기"], ["mtime", "수정 시각"]].map(([k, l]) => el("th", {
+          "data-col": k, "data-label": l, title: "클릭: 정렬 (다시 클릭하면 반대 순서)",
           onclick: () => {
             const cur = this.sort.split("_");
             this.setSort(`${k}_${cur[0] === k && cur[1] === "asc" ? "desc" : "asc"}`);
-          } }, l)), el("th", {}, "상태"))), this.tbody));
+          } }, l))), el("th", {}, "상태"))), this.tbody));
     this.wrap.addEventListener("keydown", e => this.onKey(e));
     if (this.kind === "fav") {
       // drop target for rows dragged from the upper pane = copy into this folder
@@ -96,12 +104,23 @@ class FxPane {
         el("span", { class: "fx-title" }, this.kind === "rec" ? "녹화 경로" : "즐겨찾기"),
         this.rootSel, ...favBtns, this.crumb, el("span", { class: "grow" }), this.info),
       el("div", { class: "row fx-tools" }, this.btn.up, this.btn.mkdir, this.btn.rename, this.btn.move,
-        this.btn.del, this.btn.refresh, this.btn.url, this.btn.copy, el("span", { class: "grow" }),
+        this.btn.del, this.btn.refresh, this.btn.url, this.btn.dl, this.btn.copy, this.btn.rdd9, el("span", { class: "grow" }),
         el("span", { class: "muted" }, "정렬"), this.sortSel),
       this.wrap);
+    this.markSort();
   }
 
-  setSort(v) { this.sort = v; this.sortSel.value = v; lsSet(`${this.key}.sort`, v); this.render(); }
+  setSort(v) { this.sort = v; this.sortSel.value = v; lsSet(`${this.key}.sort`, v); this.markSort(); this.render(); }
+
+  // ▲ / ▼ on the column the list is sorted by (also when chosen from the select)
+  markSort() {
+    const [k, dir] = this.sort.split("_");
+    for (const th of this.ths || []) {
+      const on = th.dataset.col === k;
+      th.classList.toggle("sorted", on);
+      th.textContent = th.dataset.label + (on ? (dir === "asc" ? " ▲" : " ▼") : "");
+    }
+  }
   locked(e) { return e.recording || e.busy; }
 
   // ---------------------------------------------------------------- roots / favourites
@@ -238,6 +257,8 @@ class FxPane {
       const tr = el("tr", {
         class: [e.recording ? "rec" : "", this.sel.has(e.name) ? "sel" : "", this.cursor === e.name ? "cur" : ""].join(" "),
         title: e.type === "file" ? `${e.name}\n끌어서 mpv / VLC 에 놓으면 재생 (HTTP 스트리밍)`
+          + (e.recording ? "\n녹화 중: 녹화가 진행되는 만큼 계속 재생됩니다 (open end)" : "")
+          + (e.rdd9 ? "\nRDD9 변환 가능 (XDCAM HD422 MXF)" : "")
           + (this.kind === "rec" ? "\n아래 창에 놓으면 복사" : "") : e.name,
         draggable: e.type === "file" || (this.kind === "rec" && !locked) ? "true" : null,
       }, el("td", {}, chk), el("td", { class: "nm" }, name),
@@ -300,7 +321,15 @@ class FxPane {
       const dst = FX.panes[1] && FX.panes[1].data;
       this.btn.copy.disabled = !this.copyTargets().length || !dst;
       this.btn.copy.title = dst ? `선택 항목을 아래 창 폴더로 복사 (F5)\n→ ${dst.path}` : "아래 창(즐겨찾기)에 폴더를 먼저 여세요";
+      const why = this.rdd9Block(dst);
+      this.btn.rdd9.disabled = !!why;
+      this.btn.rdd9.title = "녹화 파일을 bmxtranswrap 으로 RDD9 (XDCAM HD422, Sony 호환 MXF) 로 다시 감싸서 아래 창 폴더에 저장"
+        + "\n(재인코딩 없음 · 파일당 디스크 복사 수준 시간 · 원본은 그대로)"
+        + (why ? `\n\n사용 불가: ${why}` : `\n→ ${dst.path}`);
     }
+    const dl = this.downloadTargets();
+    this.btn.dl.disabled = !dl.length;
+    this.btn.dl.textContent = dl.length > 1 ? `⬇ 다운로드 (${dl.length})` : "⬇ 다운로드";
     const selectable = has ? this.data.entries.filter(e => !this.locked(e)).length : 0;
     this.allChk.checked = n > 0 && n === selectable;
   }
@@ -402,6 +431,60 @@ class FxPane {
       .map(n => fxJoin(this.data.path, n));
   }
 
+  // why the RDD9 button is disabled ("" = usable): only finished MPEG-2 422 MXF files qualify
+  rdd9Block(dst) {
+    if (!FX.bmx.available) return `서버에 bmxtranswrap 이 없음 (${FX.bmx.detail || "not found"})`;
+    if (!dst) return "아래 창(즐겨찾기)에 저장할 폴더를 먼저 여세요";
+    if (!this.data) return "목록 없음";
+    const names = this.sel.size ? [...this.sel] : (this.cursor ? [this.cursor] : []);
+    if (!names.length) return "MXF 파일을 선택하세요";
+    const ents = names.map(n => this.data.entries.find(e => e.name === n)).filter(Boolean);
+    const bad = ents.filter(e => !e.rdd9);
+    if (!ents.length || bad.length) {
+      const e = bad[0] || {};
+      return e.type === "dir" ? `폴더는 변환할 수 없음: ${e.name}`
+        : e.recording ? `녹화 중인 파일: ${e.name}`
+        : e.busy ? `전송/복사 중인 파일: ${e.name}`
+        : `RDD9 로 변환할 수 없는 파일 (MPEG-2 422P@HL Long GOP MXF 만 가능): ${e.name || "-"}`;
+    }
+    return "";
+  }
+
+  rdd9Down() {
+    const dst = FX.panes[1] && FX.panes[1].data;
+    const why = this.rdd9Block(dst);
+    if (why) return toast(why, true);
+    const names = this.sel.size ? [...this.sel] : [this.cursor];
+    const paths = names.map(n => fxJoin(this.data.path, n));
+    const size = this.data.entries.filter(e => names.includes(e.name)).reduce((a, e) => a + e.size, 0);
+    const what = names.length === 1 ? names[0] : `${names.length}개 파일`;
+    if (!confirm(`${what} (${fmt.bytes(size)}) 을(를) RDD9 로 변환할까요?\n\nbmxtranswrap -t rdd9 → ${dst.path}\n(같은 이름으로 저장, 원본은 그대로)`)) return;
+    api("POST", "/api/v1/files/rdd9", { paths, dest: dst.path })
+      .then(j => { toast(`RDD9 변환 시작: ${what} (${fmt.bytes(j.total)})`); this.sel.clear(); this.mark(); })
+      .catch(e => toast(`RDD9 변환 불가: ${e.message}`, true));
+  }
+
+  // files to download: the selection (folders and clips still being recorded skipped), or the cursor row
+  downloadTargets() {
+    if (!this.data) return [];
+    const names = this.sel.size ? [...this.sel] : (this.cursor ? [this.cursor] : []);
+    return names.map(n => this.data.entries.find(e => e.name === n))
+      .filter(e => e && e.type === "file" && !e.recording).map(e => fxJoin(this.data.path, e.name));
+  }
+
+  download() {
+    const paths = this.downloadTargets();
+    if (!paths.length) return toast("다운로드할 파일을 선택하세요 (폴더, 녹화 중인 파일 제외)", true);
+    // one hidden <a download> per file, spaced out: browsers drop clicks that come too fast
+    // (Chrome asks once whether this site may download several files)
+    paths.forEach((p, i) => setTimeout(() => {
+      const a = el("a", { href: `${fxRawUrl(p)}?download=1`, download: p.split("/").pop(), style: "display:none" });
+      document.body.append(a); a.click(); a.remove();
+    }, i * 500));
+    toast(paths.length === 1 ? `다운로드: ${paths[0].split("/").pop()}`
+      : `${paths.length}개 파일 다운로드 시작 — 브라우저가 '여러 파일 다운로드' 허용을 물으면 허용하세요`);
+  }
+
   copyDown() {
     const dst = FX.panes[1] && FX.panes[1].data;
     if (!dst) return toast("아래 창(즐겨찾기)에 복사할 폴더를 먼저 여세요", true);
@@ -485,9 +568,10 @@ function fxJobs(list) {
   if (!FX.jobs.length) { box.replaceChildren(); box.style.display = "none"; return; }
   box.style.display = "";
   const st = { queued: "대기", copying: "복사 중", done: "완료", error: "실패", cancelled: "취소됨" };
+  const stR = { ...st, copying: "변환 중" };
   const finished = FX.jobs.filter(j => j.state !== "queued" && j.state !== "copying").length;
   box.replaceChildren(
-    el("div", { class: "row fx-jobs-hd" }, el("b", {}, "복사 작업"), el("span", { class: "grow" }),
+    el("div", { class: "row fx-jobs-hd" }, el("b", {}, "복사 / 변환 작업"), el("span", { class: "grow" }),
       finished ? el("button", { class: "small", onclick: () => api("POST", "/api/v1/files/copy/clear").catch(e => toast(e.message, true)) },
         `완료 목록 지우기 (${finished})`) : null),
     ...[...FX.jobs].reverse().map(j => {
@@ -500,15 +584,17 @@ function fxJobs(list) {
         : j.state === "done" ? `${fmt.bytes(j.total)} · 파일 ${j.files_total}개 · ${fmt.dur(j.elapsed)}`
         : j.state === "queued" ? `${fmt.bytes(j.total)} · 파일 ${j.files_total}개 · 앞 작업이 끝나면 시작`
         : `${j.error || ""} (${j.files_done}/${j.files_total} 파일 완료)`;
+      const rdd9 = j.kind === "rdd9";
       return el("div", { class: `fx-job ${j.state}` },
-        el("div", { class: "row" }, el("span", { class: `fx-jst ${j.state}` }, st[j.state] || j.state),
+        el("div", { class: "row" }, el("span", { class: `fx-jst ${j.state}` }, (rdd9 ? stR : st)[j.state] || j.state),
+          rdd9 ? el("span", { class: "fx-kind", title: "bmxtranswrap -t rdd9 (재인코딩 없이 다시 감싸기)" }, "RDD9") : null,
           el("span", { class: "nm", title: j.sources.join("\n") }, name), el("span", { class: "muted mono dst", title: j.dest }, `→ ${j.dest}`),
           el("span", { class: "grow" }),
           active ? el("button", { class: "small danger", onclick: () => {
-            if (j.state === "copying" && !confirm(`'${name}' 복사를 취소할까요? (복사 중이던 파일만 지워지고, 이미 끝난 파일은 남습니다)`)) return;
+            if (j.state === "copying" && !confirm(`'${name}' ${rdd9 ? "변환" : "복사"}을 취소할까요? (작업 중이던 파일만 지워지고, 이미 끝난 파일은 남습니다)`)) return;
             api("POST", `/api/v1/files/copy/${j.id}/cancel`).catch(e => toast(e.message, true));
           } }, "취소") : null),
-        el("div", { class: "xfer" }, el("i", { style: `width:${j.state === "done" ? 100 : j.pct}%` })),
+        el("div", { class: "xfer" + (j.state === "copying" ? " active" : "") }, el("i", { style: `width:${j.state === "done" ? 100 : j.pct}%` })),
         el("div", { class: "muted fx-jdetail" }, detail));
     }));
 }
@@ -558,12 +644,14 @@ function buildFileExplorer() {
   FX.jobsBox = el("div", { class: "fx-jobs", style: "display:none" });
   document.getElementById("filesBody").replaceChildren(box, resizer, FX.jobsBox,
     el("div", { class: "fx-help muted" },
-      "목록 클릭 후 키보드: ↑↓ 이동 · Shift+↑↓ 범위 선택 · Space 선택 · Enter 폴더 열기 · Backspace 상위 · Delete 삭제 · F2 이름 바꾸기 · F5 아래 창으로 복사 · Ctrl+A 전체 — " +
-      "클립을 mpv / VLC 창으로 끌어다 놓으면 바로 재생 (HTTP 구간 탐색 지원)"));
+      "목록 클릭 후 키보드: ↑↓ 이동 · Shift+↑↓ 범위 선택 · Space 선택 · Ctrl+클릭 여러 개 선택 · Enter 폴더 열기 · Backspace 상위 · Delete 삭제 · F2 이름 바꾸기 · F5 아래 창으로 복사 · Ctrl+A 전체 — " +
+      "클립을 mpv / VLC 창으로 끌어다 놓으면 바로 재생 (HTTP 구간 탐색 지원, 녹화 중인 파일은 녹화되는 만큼 계속 재생) — " +
+      "제목 열을 클릭하면 정렬 (▲ 오름차순 / ▼ 내림차순)"));
 }
 
 function fxInit() {
   for (const p of FX.panes) p.init();
+  api("GET", "/api/v1/info").then(i => { FX.bmx = i.bmx || FX.bmx; for (const p of FX.panes) p.buttons(); }).catch(() => {});
   api("GET", "/api/v1/files/copy").then(l => { for (const j of l) if (j.state !== "queued" && j.state !== "copying") FX.doneSeen.add(j.id); fxJobs(l); })
     .catch(() => {});
 }

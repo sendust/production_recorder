@@ -205,3 +205,29 @@ function helpTip(content) {
   });
   return q;
 }
+
+// Running backend build (git commit of the server's source tree, read at server start).
+// b = /api/v1/info .build  -> "2da04fd · 2026-11-28 23:23" (+ "수정됨" when the tree had
+// uncommitted changes when the server started)
+function buildText(b) {
+  if (!b || !b.commit) return "build ?";
+  const d = new Date(b.date), p = n => String(n).padStart(2, "0");
+  const when = isNaN(d) ? b.date : `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  return `${b.short} · ${when}${b.dirty ? " · 수정됨" : ""}`;
+}
+function buildTitle(b) {
+  if (!b) return "";
+  if (!b.commit) return `백엔드 버전을 알 수 없음${b.error ? ": " + b.error : ""}${b.started ? "\n서버 시작: " + b.started : ""}`;
+  return `실행 중인 백엔드\ncommit ${b.commit}\n${b.subject || ""}\n커밋 시각: ${b.date}` +
+    (b.dirty ? "\n※ 서버 시작 시 커밋되지 않은 변경이 있었음" : "") + `\n서버 시작: ${b.started}`;
+}
+function buildBadge(b, label) {
+  return el("span", { class: "build mono" + (b && b.dirty ? " dirty" : ""), title: buildTitle(b) },
+    label ? `${label} ` : "", buildText(b));
+}
+async function showBuild(nodeId) {
+  const node = document.getElementById(nodeId);
+  if (!node) return;
+  try { const info = await api("GET", "/api/v1/info"); node.replaceChildren(buildBadge(info.build, "build")); }
+  catch { node.replaceChildren(buildBadge(null, "build")); }
+}

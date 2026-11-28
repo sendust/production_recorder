@@ -175,9 +175,11 @@ table.list th { color: var(--muted); font-weight: 600; font-size: 12px; }
 .mini .mb i { display: inline-block; width: 70px; height: 8px; background: var(--field); border: 1px solid var(--line);
   border-radius: 4px; overflow: hidden; position: relative; }
 .mini .mb i > u { position: absolute; inset: 0 auto 0 0; background: var(--accent); }
-.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; margin-top: 8px; }
+/* tiles 25% wider than the original 190 px */
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(238px, 1fr)); gap: 8px; margin-top: 8px; }
 .tile { border: 2px solid var(--line); border-radius: 7px; padding: 7px; background: var(--panel2); cursor: pointer;
-  user-select: none; display: grid; gap: 3px; }
+  user-select: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; min-width: 0; }
+.tile .tbody { display: grid; gap: 3px; min-width: 0; }
 .tile.sel { outline: 2px solid var(--accent); outline-offset: 1px; }
 .tile.RECORDING { border-color: var(--rec); }
 .tile.MONITOR { border-color: #1f6a3c; }
@@ -312,3 +314,45 @@ hr.section-sep { margin: 22px 0; }
 .fx-jst.copying { background: var(--accent); }
 .fx-jst.done { background: #1f6a3c; }
 .fx-jst.error, .fx-jst.cancelled { background: #8a1e24; }
+
+/* ---------------- running backend build (header) ---------------- */
+.build { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px;
+  white-space: nowrap; cursor: help; }
+.build.dirty { color: var(--warn); border-color: #6a4c14; }
+
+/* ---------------- progress bars: light sweep while a transfer / copy is running ---------------- */
+.xfer > i { position: relative; overflow: hidden; }
+.xfer.active > i::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 60%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .75), transparent);
+  animation: xfer-shine 1.4s ease-in-out infinite; }
+@keyframes xfer-shine { from { transform: translateX(-100%); } to { transform: translateX(170%); } }
+@media (prefers-reduced-motion: reduce) { .xfer.active > i::after { animation-duration: 4s; } }
+
+/* ---------------- functional zones of the main page: tinted panels + coloured header stripe ---------------- */
+section.panel.zone { background: var(--zone-bg, var(--panel)); border-color: var(--zone-line, var(--line));
+  border-top: 3px solid var(--zone, var(--accent)); }
+section.panel.zone > .hd { background: var(--zone-hd, transparent); border-radius: 6px 6px 0 0; }
+section.panel.zone > .hd::before { content: ""; width: 9px; height: 9px; border-radius: 2px; background: var(--zone, var(--accent)); flex: none; }
+.zone-sys   { --zone: #4f8ff7; --zone-bg: #141a23; --zone-hd: #1a2433; --zone-line: #263347; }
+.zone-ch    { --zone: #3fbf7f; --zone-bg: #131b17; --zone-hd: #182620; --zone-line: #23382d; }
+.zone-sched { --zone: #b07cf0; --zone-bg: #18151f; --zone-hd: #221c2e; --zone-line: #352b47; }
+.zone-files { --zone: #e0a13a; --zone-bg: #1b1812; --zone-hd: #272116; --zone-line: #3d3322; }
+.zone-log   { --zone: #8a96a8; --zone-bg: #121418; --zone-hd: #1a1d23; --zone-line: #2a2f38; }
+.zone-ch > .bd { padding: 10px; }
+table.fx th.sorted { color: var(--text); background: #263042; }
+.fx-kind { font: 700 10px var(--mono); padding: 0 5px; border-radius: 3px; background: #4a3a12; color: #ffd98a; }
+button.rdd9btn:not(:disabled) { border-color: #e0a13a; color: #ffd98a; }
+
+/* ---------------- gang: big elapsed time + live view ---------------- */
+.tile .tc { font: 700 26px/1.15 var(--mono); letter-spacing: .5px; }
+.tile .tc.on { color: #ff5b61; }
+.livechk { font-weight: 600; font-size: 12px; }
+.lv { margin: 4px -7px -7px; border-top: 1px solid var(--line); background: #07090c; border-radius: 0 0 5px 5px; overflow: hidden;
+  cursor: default; }
+.lv-vid { position: relative; aspect-ratio: 16 / 9; background: #000; }
+.lv-vid video { width: 100%; height: 100%; object-fit: contain; display: block; }
+.lv-ovl { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #8b94a3;
+  font-size: 12px; pointer-events: none; }
+.lv-ovl:empty { display: none; }
+.lv-mwrap { position: relative; height: 46px; padding: 0; }
+.lv-mwrap canvas.lv-meters { position: absolute; inset: 3px 6px; width: calc(100% - 12px); height: calc(100% - 6px); display: block; }

@@ -11,6 +11,12 @@ recording folders / favourites only). Rules:
 - optional rate limit (config files.copy_limit_mbps, 0 = unlimited) to protect a
   recording disk that is read by the copy
 Progress is published on the event hub topic "filecopy".
+
+Job kind "rdd9" (button "RDD9 변환" in the explorer) uses the same queue: each selected MXF
+(MPEG-2 422P@HL Long GOP, see FileManager.rdd9_ok) is rewrapped with
+`bmxtranswrap -t rdd9` into the destination folder instead of being copied byte for byte.
+The output goes to the same hidden part file and is renamed when bmxtranswrap succeeds;
+progress is the part file size against the source size (the rewrap is about the same size).
 """
 from __future__ import annotations
 
@@ -18,6 +24,9 @@ import itertools
 import logging
 import os
 import shutil
+import signal
+import subprocess
+import tempfile
 import threading
 import time
 from collections import deque
@@ -34,8 +43,10 @@ KEEP_FINISHED = 30
 class CopyJob:
     _ids = itertools.count(1)
 
-    def __init__(self, sources: List[str], dest: str, dirs: List[str], files: List[tuple]):
+    def __init__(self, sources: List[str], dest: str, dirs: List[str], files: List[tuple],
+                 kind: str = "copy"):
         self.id = next(self._ids)
+        self.kind = kind                    # "copy" | "rdd9" (bmxtranswrap rewrap)
         self.sources, self.dest = sources, dest
         self.dirs = dirs                    # target directories to create (in order)
         self.files = files                  # [(src, dst, size)]
@@ -53,7 +64,7 @@ class CopyJob:
     def as_dict(self) -> dict:
         el = (self.finished or time.time()) - self.started if self.started else 0
         left = self.total - self.copied
-        return {"id": self.id, "state": self.state, "error": self.error,
+        return {"id": self.id, "kind": self.kind, "state": self.state, "error": self.error,
                 "sources": self.sources, "names": [os.path.basename(s) for s in self.sources],
                 "dest": self.dest, "total": self.total, "copied": self.copied,
                 "pct": round(100.0 * self.copied / self.total, 1) if self.total else (100.0 if self.state == "done" else 0.0),
@@ -159,6 +170,60 @@ class FileCopier:
         self._publish(force=True)
         return job.as_dict()
 
+    def submit_rdd9(self, paths: List[str], dest: str, client: str = "") -> dict:
+        try:
+            return self._submit_rdd9(paths, dest, client)
+        except (FileError, OSError) as e:
+            log.warning("rdd9 rewrap of %d file(s) -> %s refused %s: %s", len(paths or []), dest, who(client), e)
+            raise
+
+    def _submit_rdd9(self, paths: List[str], dest: str, client: str) -> dict:
+        from .transfer.bmx import BmxTranswrapTransfer as Bmx
+        fm = self.engine.files
+        if not Bmx.available:
+            raise FileError(f"bmxtranswrap 을 쓸 수 없습니다: {Bmx.detail or 'not found'}", 503)
+        if not paths:
+            raise FileError("변환할 MXF 파일을 선택하세요")
+        dest_real, _ = fm._resolve(dest)
+        if not os.path.isdir(dest_real):
+            raise FileError("변환 파일을 저장할 위치가 폴더가 아닙니다")
+        busy, pending = fm._busy_paths(), self.active_paths()
+        files, clash = [], []
+        for p in paths:
+            real, _ = fm._resolve(p)
+            if not os.path.isfile(real) or os.path.islink(real):
+                raise FileError(f"파일이 아닙니다: {os.path.basename(real)}")
+            fm._check_not_busy(real, busy)
+            if not fm.rdd9_ok(real):
+                raise FileError(f"RDD9 로 변환할 수 없는 파일입니다 (MPEG-2 422P@HL Long GOP MXF 만 가능): "
+                                f"{os.path.basename(real)}")
+            target = os.path.join(dest_real, os.path.basename(real))
+            if target == real:
+                raise FileError(f"원본과 같은 폴더에는 변환할 수 없습니다: {os.path.basename(real)}")
+            if os.path.lexists(target) or target in pending:
+                clash.append(os.path.basename(real))
+                continue
+            files.append((real, target, os.path.getsize(real)))
+        if clash:
+            raise FileError("저장할 위치에 같은 이름이 이미 있습니다: " + ", ".join(clash[:5])
+                            + (" …" if len(clash) > 5 else ""), 409)
+        total = sum(f[2] for f in files)
+        free = shutil.disk_usage(dest_real).free
+        if total + FREE_MARGIN > free:
+            raise FileError(f"여유 공간 부족: 필요 {total / 1e9:.1f} GB, 남은 공간 {free / 1e9:.1f} GB", 507)
+        job = CopyJob([f[0] for f in files], dest_real, [], files, kind="rdd9")
+        job.client = client
+        with self._lock:
+            self.jobs.append(job)
+            self._trim()
+        log.info("rdd9 #%d queued %s: %s (%d file(s), %.1f MB) -> %s", job.id, who(client),
+                 ", ".join(job.sources[:5]) + (" …" if len(job.sources) > 5 else ""), len(files),
+                 total / 1e6, dest_real)
+        self._ensure_thread()
+        self._wake.set()
+        self._publish(force=True)
+        return job.as_dict()
+
     def cancel(self, job_id: int, client: str = "") -> dict:
         with self._lock:
             job = next((j for j in self.jobs if j.id == job_id), None)
@@ -213,18 +278,18 @@ class FileCopier:
             job.state, job.started = "copying", time.time()
             self._publish(force=True)
             try:
-                self._copy(job)
+                (self._rdd9 if job.kind == "rdd9" else self._copy)(job)
                 job.state = "cancelled" if job.cancel.is_set() else "done"
             except Exception as e:     # one failing job must not kill the worker
                 job.state, job.error = "error", str(e)
-                log.warning("copy #%d failed %s: %s", job.id, who(job.client), e)
+                log.warning("%s #%d failed %s: %s", job.kind, job.id, who(job.client), e)
             job.finished, job.current = time.time(), None
             if job.state == "done":
-                log.info("copy #%d done: %d file(s), %.1f MB in %.1fs -> %s %s", job.id,
+                log.info("%s #%d done: %d file(s), %.1f MB in %.1fs -> %s %s", job.kind, job.id,
                          len(job.files), job.total / 1e6, job.finished - job.started, job.dest,
                          who(job.client))
             elif job.state == "cancelled":
-                log.info("copy #%d cancelled after %d/%d file(s)", job.id, job.files_done, len(job.files))
+                log.info("%s #%d cancelled after %d/%d file(s)", job.kind, job.id, job.files_done, len(job.files))
             self._publish(force=True)
 
     def _limit(self) -> float:
@@ -292,6 +357,70 @@ class FileCopier:
                     shutil.copystat(src, os.path.join(job.dest, os.path.basename(src)))
                 except OSError:
                     pass
+
+
+    def _rdd9(self, job: CopyJob) -> None:
+        from .transfer.bmx import BmxTranswrapTransfer as Bmx
+        mark_t, mark_b = time.monotonic(), 0
+        for src, dst, size in job.files:
+            if job.cancel.is_set():
+                return
+            job.current = src
+            if os.path.lexists(dst):
+                raise OSError(f"저장할 위치에 같은 이름이 생겼습니다: {os.path.basename(dst)}")
+            part = os.path.join(os.path.dirname(dst), f".{os.path.basename(dst)}.svcr-part")
+            base = job.copied
+            cmd = [Bmx.binary or "bmxtranswrap", "-t", "rdd9", "-o", part, src]
+            log.info("rdd9 #%d: %s", job.id, " ".join(cmd))
+            with tempfile.TemporaryFile() as err:
+                proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                        stderr=err, start_new_session=True)
+                try:
+                    while proc.poll() is None:
+                        if job.cancel.is_set() or self._stop.is_set():
+                            job.cancel.set()
+                            _terminate(proc)
+                            _unlink(part)
+                            return
+                        try:
+                            job.copied = base + min(size, os.path.getsize(part))
+                        except OSError:
+                            pass
+                        now = time.monotonic()
+                        if now - mark_t >= 1.0:
+                            job.rate = (job.copied - mark_b) / (now - mark_t)
+                            mark_t, mark_b = now, job.copied
+                        self._publish()
+                        job.cancel.wait(0.5)
+                except BaseException:
+                    _terminate(proc)
+                    _unlink(part)
+                    raise
+                if proc.returncode != 0 or not os.path.isfile(part) or os.path.getsize(part) == 0:
+                    err.seek(0)
+                    tail = [ln for ln in err.read().decode(errors="replace").splitlines() if ln.strip()][-3:]
+                    _unlink(part)
+                    raise OSError(f"bmxtranswrap 실패 (rc={proc.returncode}): {' / '.join(tail) or '-'}")
+            if os.path.lexists(dst):
+                _unlink(part)
+                raise OSError(f"저장할 위치에 같은 이름이 생겼습니다: {os.path.basename(dst)}")
+            os.rename(part, dst)
+            job.copied = base + size
+            job.files_done += 1
+
+
+def _terminate(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+        proc.wait(5)
+    except (OSError, subprocess.TimeoutExpired):
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        proc.wait()
 
 
 class _Cancelled(Exception):
