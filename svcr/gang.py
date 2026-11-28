@@ -85,9 +85,15 @@ class GangController:
                     p.start()
 
     def _publish_loop(self) -> None:
+        # publish an empty list once after the last host was removed: the hub replays the
+        # last "gang" message to new subscribers, so skipping it would keep showing the
+        # deleted host (also after a page reload)
+        was_empty = True
         while not self._stop.wait(1.0):
-            if self.pollers:
-                self.engine.hub.publish("gang", self.state())
+            if self.pollers or not was_empty:
+                st = self.state()
+                self.engine.hub.publish("gang", st)
+                was_empty = not st
 
     def state(self) -> List[dict]:
         out = []

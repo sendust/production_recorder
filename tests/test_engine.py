@@ -654,3 +654,13 @@ def test_build_info_in_info_and_status(engine):
         assert len(BUILD["commit"]) == 40 and BUILD["date"][:2] == "20"
     st = eng.status_compact()
     assert "whep_port" in st["host"] and all("preview" in ch and "pid" in ch for ch in st["channels"])
+
+
+def test_gang_last_host_removal_is_published(engine):
+    """The hub replays the last 'gang' message to new subscribers: after the last host is
+    removed an empty list must be published, or the deleted host keeps showing."""
+    eng, _, _ = engine
+    eng.config.update(lambda c: c["gang"].update(hosts=[{"id": "h1", "label": "x", "url": "http://127.0.0.1:9"}]))
+    assert wait_for(lambda: [h["id"] for h in (eng.hub.latest("gang") or [])] == ["h1"], 10)
+    eng.config.update(lambda c: c["gang"].update(hosts=[]))
+    assert wait_for(lambda: eng.hub.latest("gang") == [], 10)
