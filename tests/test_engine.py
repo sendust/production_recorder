@@ -466,3 +466,46 @@ def test_file_operations_audit_log_client_ip(engine, tmp_path, caplog):
                    "delete " + str(rec / "sub") + " refused", "files: delete"):
         hits = [m for m in msgs if needle in m]
         assert hits and all("client testclient" in m for m in hits), (needle, msgs)
+
+
+@pytest.mark.skipif(shutil.which("bmxtranswrap") is None, reason="bmxtranswrap not installed")
+def test_bmx_transfer_rewrap(engine, monkeypatch):
+    """transfer_method bmx: every segment is rewrapped (few partitions, same duration);
+    non-MXF codecs cannot transfer with bmx; transfer switched on mid-recording gets --rt."""
+    import struct
+    import subprocess
+    import svcr.transfer.bmx as bmx
+    monkeypatch.setattr(bmx, "START_DELAY", (0.2, 0.5))
+    eng, rec, nas = engine
+    eng.config.update(lambda c: c["recording"].update(transfer_method="bmx", transfer_limit_mbps=300))
+    eng.config.update(lambda c: c["channels"][0].update(segment_minutes=0.1))   # 6 s segments
+    assert eng.command(2, "transfer_on")["ok"] is False          # mpeg2ts: copy only
+    eng.command(1, "test_on")
+    eng.command(1, "rec_start")
+    st = lambda: eng.channel(1).snapshot()
+    assert wait_for(lambda: st()["state"] == "RECORDING")
+    time.sleep(3)
+    assert eng.command(1, "transfer_on")["ok"]                     # mid-recording: limited
+    assert wait_for(lambda: any(j.get("rt") for j in (st()["transfer_status"] or {}).get("jobs", [])), 15), st()
+    time.sleep(9)
+    eng.command(1, "rec_stop")
+    assert wait_for(lambda: st()["state"] == "STOPPED")
+    xs = lambda: st()["transfer_status"]["jobs"]
+    assert wait_for(lambda: xs() and all(j["state"] in ("done", "error") for j in xs()), 60), xs()
+    assert all(j["state"] == "done" and j["method"] == "bmx" for j in xs()), xs()
+    out = sorted(os.listdir(nas))
+    assert len(out) >= 2 and set(out) <= set(os.listdir(rec))
+
+    def probe(p):
+        r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(p)],
+                           capture_output=True, text=True)
+        return float(r.stdout.strip())
+
+    def rip_entries(p):
+        with open(p, "rb") as f:
+            f.seek(-4, 2)
+            n = struct.unpack(">I", f.read(4))[0]
+        return (n - 24) // 12
+    for name in out:
+        assert abs(probe(rec / name) - probe(nas / name)) <= 1.0, name
+        assert rip_entries(nas / name) <= 5, name                  # header, body, index, footer

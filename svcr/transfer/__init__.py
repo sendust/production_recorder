@@ -3,6 +3,6 @@
 Add a new method by subclassing TransferStrategy and decorating it with @register.
 The method is selected globally with config.recording.transfer_method.
 """
-from .base import TransferStrategy, available_methods, create, register  # noqa: F401
+from .base import TransferStrategy, available_methods, create, effective, register  # noqa: F401
 from . import copy as _copy  # noqa: F401  (registers "copy")
-from . import bmx as _bmx  # noqa: F401  (registers "bmx" placeholder)
+from . import bmx as _bmx  # noqa: F401  (registers "bmx": bmxtranswrap rewrap)

@@ -196,7 +196,8 @@ class Card {
     if (xs && xs.jobs && xs.jobs.length) {
       const j = xs.jobs[xs.jobs.length - 1];
       this.xferEl.append(el("div", { class: "row muted" },
-        el("span", {}, `전송 ${j.state} ${j.pct}% ${j.rate_mbps ? j.rate_mbps + " Mbps" : ""}`),
+        el("span", { title: xs.method === "bmx" ? "bmxtranswrap 재포장 전송: % 는 원본 대비 출력 크기 (근사치)" : "binary copy 전송" },
+          `전송${xs.method === "bmx" ? " (bmx)" : ""} ${j.state} ${j.pct}% ${j.rate_mbps ? j.rate_mbps + " Mbps" : ""}`),
         j.limit_mbps && j.state !== "done" ? el("span", { class: "xfer-lim", title: "녹화 중에 켠 전송: 속도 제한 (설정 > 녹화)" },
           `제한 ${j.limit_mbps} Mbps`) : null,
         j.error ? el("span", { style: "color:#ff6b6b" }, j.error) : null),
@@ -582,7 +583,7 @@ async function boot() {
     if (S.info) {
       pills.append(el("span", { class: "pill " + (S.info.mediamtx.reachable ? "ok" : "bad") }, "MediaMTX"),
         el("span", { class: "pill " + (S.info.nvenc.available ? "ok" : "warn") }, S.info.nvenc.available ? "NVENC" : "x264"),
-        el("span", { class: "pill" }, `전송: ${S.info.transfer_method}`));
+        el("span", { class: "pill" }, `전송: ${{ copy: "binary copy", bmx: "bmx" }[S.info.transfer_method] || S.info.transfer_method}`));
     }
   });
   try { SCHEDULES = await api("GET", "/api/v1/schedules"); renderSchedules(); } catch { /* ignore */ }

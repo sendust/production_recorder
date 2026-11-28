@@ -512,9 +512,17 @@ class Channel(threading.Thread):
         if not cfg.get("target_path"):
             self.log.warning("[%s] transfer enabled but target_path is empty", self.name_)
             return
+        rec = self.ctx.config.section("recording")
+        method = rec.get("transfer_method", "copy")
+        if self.transfer is not None and self.transfer.method != transfer_mod.effective(method):
+            # method changed in the settings: new files go to the new method, the old instance
+            # finishes the files it already has (the previous segment is closed by now)
+            old, self.transfer = self.transfer, None
+            self.log.info("[%s] transfer method %s -> %s", self.name_, old.method, method)
+            threading.Thread(target=old.shutdown, kwargs={"wait": 3600.0}, daemon=True,
+                             name=f"ch{self.id}-xfer-retire").start()
         if self.transfer is None:
-            rec = self.ctx.config.section("recording")
-            self.transfer = transfer_mod.create(rec.get("transfer_method", "copy"), self.name_,
+            self.transfer = transfer_mod.create(method, self.name_,
                                                 logging.getLogger(f"svcr.ch{self.id}.xfer"),
                                                 float(rec.get("min_free_gb", 20)))
         limit = float(self.ctx.config.section("recording").get("transfer_limit_mbps", 300) or 0) \

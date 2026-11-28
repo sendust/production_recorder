@@ -12,7 +12,7 @@ WebRTC 프리뷰, dBFS 레벨미터, NAS 전송, 예약 녹화, 외부 제어(HT
 | 채널 상태 | stream / rec+stream | **정지 / 입력확인(체크박스) / 녹화** |
 | 프리뷰 경로 | ffmpeg → RTSP push (MediaMTX 가 죽으면 녹화도 죽음) | ffmpeg → **UDP MPEG-TS → MediaMTX pull**. MediaMTX 가 재시작돼도 녹화는 계속됨 (실측 확인) |
 | 코덱 | XDCAM HD422 MXF | XDCAM50 MXF, XDCAM EX MP4, ProRes MOV(HQ/422/LT), ProRes MXF, MPEG-2 TS 25M(AC3 4ch ×2) |
-| 전송 | 바이너리 복사 / bmxtranswrap | 전송 방식을 끼워 넣는 구조. 바이너리 복사(MXF partition 재동기화)는 구현됨, bmxtranswrap 은 자리만 있음 |
+| 전송 | 바이너리 복사 / bmxtranswrap | 전송 방식을 끼워 넣는 구조. binary copy(기본, MXF partition 재동기화)와 bmx(bmxtranswrap 재포장) 중 선택 |
 | 설정 | config.json 직접 수정 | **웹 설정 UI** (채널 추가/삭제/사용, DeckLink 선택, 코덱, 경로, 파일명 규칙, 세그먼트) |
 | 외부 제어 | 내부 API | **REST(OpenAPI) + 단순 GET 제어 + Tally + OSC** — Stream Deck/ESP32 용 |
 | sysinfo | CPU/RAM | CPU/GPU/RAM/NIC 막대+시간 그래프(겹쳐 그리기), 디스크 남은 공간과 **남은 녹화 시간 추산** |
@@ -27,7 +27,7 @@ svcr/
   proc.py        ffmpeg 프로세스 + stdout(progress)/stderr(log) 읽기 스레드, 정상 종료('q')
   ffcmd.py       ffmpeg 명령 생성 (순수 함수, 테스트 대상)
   codecs.py      코덱 프로파일 (확장자, 전송 허용 여부, 비트레이트)
-  transfer/      전송 방식 (base 인터페이스, copy 구현, bmx 자리만)
+  transfer/      전송 방식 (base 인터페이스, copy = binary copy, bmx = bmxtranswrap 재포장)
   mediamtx.py    MediaMTX 경로 자동 등록 (API) / 연결 확인
   sysinfo.py     시스템 상태 (CPU 를 적게 쓰도록: nvidia-smi 상주 프로세스 하나, 디스크는 경로마다 probe 스레드)
   scheduler.py   예약 녹화 (1회/매주, 자정 넘김 지원, 자기가 시작한 녹화만 정지)
@@ -81,7 +81,7 @@ MediaMTX API 를 쓸 수 없으면 `GET /api/v1/mediamtx/yaml` 결과를 mediamt
 - **파일명 태그**: 카드의 입력칸에 쓰고 Enter(또는 "태그 적용"). 파일명 규칙의 `{tag}` 자리에 들어가며 다음 녹화부터 적용됩니다. 예약 녹화는 예약 제목이 우선합니다.
   상단의 "태그 일괄 적용 (#1 → 전체)" 버튼은 #1 채널 카드의 태그 입력칸 내용(적용 전이라도 입력된 값)을 모든 채널에 적용합니다(비어 있으면 모든 채널 태그 삭제). 한글 입력 중 Enter 도 조합이 끝난 값으로 적용됩니다.
 - **TEST**: DeckLink 대신 테스트 신호를 씁니다(컬러바 + 1 kHz, 1080i59.94 TFF, 8ch).
-- **전송**: 녹화하면서 target_path 로 복사합니다. MOV/MP4 코덱(ProRes MOV, XDCAM EX MP4)은 전송 방식이 `copy`(binary copy)일 때만 전송할 수 있습니다.
+- **전송**: 녹화하면서 target_path 로 복사합니다. TS / MOV / MP4 코덱(MPEG-2 TS, ProRes MOV, XDCAM EX MP4)은 전송 방식이 `copy`(binary copy)일 때만 전송할 수 있습니다(bmx 는 MXF 전용).
   - 녹화 중에는 전송을 **켤 수만** 있고 끌 수는 없습니다(HTTP/OSC/Gang 도 409 로 거부). 녹화를 멈춘 뒤 끄세요.
     이때 카드의 전송 체크박스는 잠기고 초록색 "전송 ON 🔒" 으로 표시됩니다.
   - 녹화가 시작된 뒤에 켠 전송은 이미 녹화된 부분을 따라잡아야 하므로 `recording.transfer_limit_mbps`(기본 300 Mbps, 0 = 제한 없음)로 속도를 제한합니다. 카드에 "제한 300 Mbps" 로 표시됩니다.
@@ -150,11 +150,11 @@ rec_path 여유 공간이 `min_free_gb` 아래로 떨어지면 녹화를 정지�
 
 | 코덱 | 컨테이너 | 비디오 | 오디오 | 전송 |
 |---|---|---|---|---|
-| XDCAM HD422 50 | MXF (OP1a) | MPEG-2 4:2:2 50 Mbps CBR, GOP 15 closed GOP(strict), bt709, interlaced — svcr2026 운영 파라미터와 동일 | PCM 24bit ×8 mono | O |
-| XDCAM EX 35 | MP4 | MPEG-2 4:2:0 35 Mbps, interlaced | PCM 16bit ×8 mono | X |
-| ProRes 422 HQ/422/LT | MOV | prores_ks, 10bit 4:2:2, interlaced | PCM 24bit ×8 mono | X |
-| ProRes 422 HQ/422/LT | MXF | prores_ks | PCM 24bit ×8 mono | O |
-| MPEG-2 TS 25M | TS (muxrate 30M) | MPEG-2 4:2:0 25 Mbps CBR | **AC3 4ch ×2 스트림 = 8ch** | O |
+| XDCAM HD422 50 | MXF (OP1a) | MPEG-2 4:2:2 50 Mbps CBR, GOP 15 closed GOP(strict), bt709, interlaced — svcr2026 운영 파라미터와 동일 | PCM 24bit ×8 mono | copy, bmx |
+| XDCAM EX 35 | MP4 | MPEG-2 4:2:0 35 Mbps, interlaced | PCM 16bit ×8 mono | copy |
+| ProRes 422 HQ/422/LT | MOV | prores_ks, 10bit 4:2:2, interlaced | PCM 24bit ×8 mono | copy |
+| ProRes 422 HQ/422/LT | MXF | prores_ks | PCM 24bit ×8 mono | copy, bmx |
+| MPEG-2 TS 25M | TS (muxrate 30M) | MPEG-2 4:2:0 25 Mbps CBR | **AC3 4ch ×2 스트림 = 8ch** | copy |
 
 파일명 규칙(설정 → 녹화/파일명): `{prefix}{tag}{name}_{date}_{time}` (토큰: `{prefix} {tag} {name} {id} {host} {codec} {date} {time}`).
 세그먼트 녹화를 켜면 `{date}/{time}` 은 세그먼트마다 새 시각으로 바뀝니다.
@@ -170,12 +170,23 @@ rec_path 여유 공간이 `min_free_gb` 아래로 떨어지면 녹화를 정지�
 
 ## 전송 (transfer)
 
-- 전송 방식은 `config.recording.transfer_method` 로 전역 선택합니다. 지금은 `copy` 만 동작합니다.
+- 전송 방식은 `config.recording.transfer_method` 로 전역 선택합니다(설정 → 녹화 → 전송 방식). `copy`(binary copy, 기본) 또는 `bmx`.
+  바꾸면 다음 파일부터 적용되고, 이미 진행 중인 전송은 원래 방식으로 끝까지 갑니다.
 - `copy`: 녹화 중인 파일을 따라가며 복사하고, 세그먼트가 닫히면 muxer 가 다시 쓴 영역을 다시 복사합니다.
   다시 복사하는 영역은 파일 앞 8 MiB, 그리고 MXF 인 경우 RIP 에 적힌 모든 partition pack 입니다. 마지막으로 크기를 확인합니다.
   MXF/TS/MOV/MP4(일반·fragmented) 모두 원본과 바이트 단위로 같은 것을 확인했습니다(테스트 포함).
   MOV/MP4 는 ffmpeg 가 닫을 때 파일 앞부분(mdat 크기)을 고치고 moov 를 끝에 붙이므로, 위의 앞 8 MiB 재복사 + 꼬리 복사로 같아집니다.
-- `bmx` (bmxtranswrap): MXF 재포장이라 MOV/MP4 는 전송할 수 없습니다. `svcr/transfer/bmx.py` 에 인터페이스와 구현 메모만 있습니다. `available = True` 로 구현하면 설정 화면에서 고를 수 있습니다.
+- `bmx` (bmxtranswrap): 녹화 중인 MXF 를 bmxtranswrap 이 따라 읽으면서 target 에 새 OP1a MXF 로 재포장합니다(XDCAM HD422 50, ProRes MXF).
+  - 왜 필요한가: ffmpeg MXF muxer 는 약 8.5초마다 body partition(+인덱스 조각)을 만들고, ffmpeg/mpv 는 닫힌 MXF 를 열 때 이것을 전부 따라갑니다.
+    7시간 파일(partition 2967개)을 HTTP 로 열면 요청이 2971번이고, 서버는 열 때마다 약 2 GB 를 읽습니다.
+    bmx 결과물은 partition 이 4개(header, body, index, footer)라 길이와 상관없이 바로 열립니다.
+  - 명령: `bmxtranswrap -t op1a --gf --gf-retries 30 --gf-delay 2 [--rt N] -o <target> <source>`.
+    세그먼트(파일)마다 프로세스 하나를 3~6초 간격을 두고 띄웁니다(여러 채널이 동시에 몰리지 않게).
+  - 끝내기: ffmpeg 가 파일을 닫으며 쓴 footer 를 읽으면 bmx 가 스스로 끝납니다. ffmpeg 가 footer 없이 죽었으면 60초(30 × 2초) 동안 더 기다린 뒤, 거기까지의 프레임으로 끝납니다.
+  - 검증: 끝나면 ffprobe 로 원본과 결과의 길이를 비교합니다(차이 1초 이하). 맞지 않거나 rc ≠ 0 이면 카드에 오류로 표시합니다.
+  - 녹화 중에 켠 전송: `transfer_limit_mbps` 를 원본 데이터 속도 대비 배속으로 바꿔 `--rt` 로 제한합니다(최소 1.2배속).
+  - 결과는 원본과 바이트가 다른 새 파일입니다(같은 영상·오디오, 다른 MXF 구조). 카드의 % 는 원본 대비 출력 크기라 근사치입니다.
+  - 서버 종료 시: 닫힌 파일의 재포장은 끝날 때까지(최대 30초) 기다립니다.
 
 ## 외부 제어
 

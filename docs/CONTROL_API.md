@@ -27,7 +27,7 @@
 | `rec_start` / `rec_stop` / `rec_toggle` | 녹화 시작/정지/토글 (`value` = 이번 녹화 파일명 태그, 선택) |
 | `monitor_on` / `monitor_off` / `monitor_toggle` | 입력확인 (녹화 안 할 때도 프리뷰/레벨미터) |
 | `test_on` / `test_off` / `test_toggle` | 테스트 신호 (컬러바+1 kHz). 녹화 중 변경은 다음 녹화부터 적용 |
-| `transfer_on` / `transfer_off` / `transfer_toggle` | target path 전송 (MOV/MP4 코덱은 전송 방식이 BINARY COPY 일 때만 허용) |
+| `transfer_on` / `transfer_off` / `transfer_toggle` | target path 전송 (TS / MOV / MP4 코덱은 전송 방식이 binary copy(`copy`)일 때만 허용, `bmx` 는 MXF 전용) |
 | `set_target_path` | `value` = 새 target 절대 경로 (다음 세그먼트부터 적용) |
 | `set_tag` | `value` = 기본 파일명 태그 |
 | `wd_reset` | 워치독 재시작 경고 해제 (누적 재시작 횟수 0, 카드 깜빡임 멈춤) |

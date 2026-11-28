@@ -105,8 +105,9 @@ function channelEditor(ch) {
     fragRow.style.display = codecInfo().fragmentable ? "" : "none";
     const ci = codecInfo(), method = (CFG.recording || {}).transfer_method || "copy";
     const ok = ci.copy_only ? method === "copy" : ci.transfer_allowed;
-    xferNote.textContent = !ok ? "이 코덱(MOV/MP4)은 binary copy 전송 방식에서만 전송 가능"
-      : ci.copy_only ? "녹화 완료/진행 중 파일을 이 경로로 전송 (MOV/MP4: binary copy)" : "녹화 완료/진행 중 파일을 이 경로로 전송";
+    xferNote.textContent = !ok ? "이 코덱(TS / MOV / MP4)은 binary copy 전송 방식에서만 전송 가능 (bmx 는 MXF 전용)"
+      : method === "bmx" ? "녹화 중인 MXF 를 bmxtranswrap 으로 재포장해서 이 경로로 전송"
+      : "녹화 완료/진행 중 파일을 이 경로로 전송 (binary copy)";
     box.classList.toggle("disabled", !ch.enabled);
   };
 
@@ -196,10 +197,14 @@ function renderGlobal() {
       "녹화 시작 전에 켜 둔 전송은 제한 없음 (녹화 속도만큼만 따라감). 기본 300, 0 = 제한 없음.\n\n" +
       "참고: 녹화 중에는 전송을 끌 수 없음 (켜는 것만 가능)"),
     field("전송 방식", bind(r, "transfer_method", "select", { onchange: renderChannels,
-      options: META.transfer_methods.map(t => ({ value: t.method, label: `${t.method}${t.available ? "" : " (미구현)"} — ${t.description}` })) }),
-      "copy: 녹화 중인 파일을 그대로 따라가며 복사 (모든 코덱: MXF / TS / MOV / MP4). " +
-      "MOV/MP4 는 녹화가 끝날 때 파일 앞부분(헤더)을 다시 맞춰서 원본과 동일하게 만듦.\n" +
-      "bmx: MXF 재포장 방식 — MOV/MP4 는 전송 불가"),
+      options: META.transfer_methods.map(t => ({ value: t.method,
+        label: `${{ copy: "binary copy (기본)", bmx: "bmx (bmxtranswrap)" }[t.method] || t.method}${t.available ? "" : " — bmxtranswrap 없음"}` })) }),
+      "binary copy (기본): 녹화 중인 파일을 바이트 그대로 따라가며 복사. 모든 코덱 (MXF / TS / MOV / MP4). " +
+      "녹화가 끝나면 파일 앞부분(헤더)과 MXF partition 정보를 다시 맞춰 원본과 똑같은 파일이 됨.\n\n" +
+      "bmx: 녹화 중인 MXF 를 bmxtranswrap 으로 읽어 새 OP1a MXF 로 재포장 (XDCAM HD422 50, ProRes MXF 만). " +
+      "ffmpeg 가 만든 MXF 는 약 8.5초마다 partition 이 생겨 긴 녹화 파일을 열 때 매우 느린데 (7시간 = 약 3000개), " +
+      "bmx 결과물은 partition 이 몇 개뿐이라 길이와 상관없이 바로 열림. 끝나면 원본과 길이(duration)를 비교해 검증. " +
+      "TS / MOV / MP4 채널은 이 방식에서 전송 불가.\n\n변경하면 다음 파일부터 적용 (진행 중인 전송은 원래 방식으로 끝까지)."),
     field("정지 대기 (초)", bind(r, "graceful_stop_sec", "number"), "녹화 정지 시 파일 마무리 대기 시간"),
     field("파일 탐색기 복사 속도 제한 (Mbps)", bind(CFG.files = CFG.files || { favorites: [] }, "copy_limit_mbps", "number", { step: "10" }),
       "파일 탐색기에서 위 창 → 아래 창(즐겨찾기)으로 복사할 때의 최대 속도. 녹화 중인 디스크를 읽는 복사가 " +

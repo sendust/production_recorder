@@ -47,14 +47,17 @@ def _prores_args(profile: str) -> List[str]:
             "-pix_fmt", "yuv422p10le", "-flags", "+ildct+ilme"]
 
 
+# "transfer": transfer methods that can carry the codec (config recording.transfer_method)
+#   copy: binary growing-file copy - any container (MXF / MOV / MP4 / TS); MOV/MP4 get their
+#         header region re-synced on close
+#   bmx : bmxtranswrap rewrap into a new OP1a MXF (single body partition, index in the footer:
+#         opens instantly however long the recording) - MXF sources only
 CODECS: Dict[str, Dict] = {
-    "xdcam50": {"label": "XDCAM HD422 50 (MXF)", "ext": "mxf", "transfer": True},
-    # MOV/MP4: no bmxtranswrap rewrap, but the binary growing-file copy handles them (the
-    # muxer only patches the header region on close, which the copy re-syncs)
-    "xdcamex": {"label": "XDCAM EX 35 (MP4)", "ext": "mp4", "transfer": False, "copy_transfer": True},
-    "prores_mov": {"label": "ProRes 422 (MOV)", "ext": "mov", "transfer": False, "copy_transfer": True},
-    "prores_mxf": {"label": "ProRes 422 (MXF)", "ext": "mxf", "transfer": True},
-    "mpeg2ts": {"label": "MPEG-2 TS 25M (TS, 2xAC3 4ch)", "ext": "ts", "transfer": True},
+    "xdcam50": {"label": "XDCAM HD422 50 (MXF)", "ext": "mxf", "transfer": ("copy", "bmx")},
+    "xdcamex": {"label": "XDCAM EX 35 (MP4)", "ext": "mp4", "transfer": ("copy",)},
+    "prores_mov": {"label": "ProRes 422 (MOV)", "ext": "mov", "transfer": ("copy",)},
+    "prores_mxf": {"label": "ProRes 422 (MXF)", "ext": "mxf", "transfer": ("copy", "bmx")},
+    "mpeg2ts": {"label": "MPEG-2 TS 25M (TS, 2xAC3 4ch)", "ext": "ts", "transfer": ("copy",)},
 }
 
 
@@ -100,11 +103,11 @@ def transfer_ok(codec: str, method: str) -> bool:
     c = CODECS.get(codec)
     if c is None:
         return False
-    return bool(c["transfer"] or (method == "copy" and c.get("copy_transfer")))
+    return method in c["transfer"]
 
 
 def codec_catalog(method: str = "copy") -> List[dict]:
     return [{"id": k, "label": v["label"], "ext": v["ext"], "transfer_allowed": transfer_ok(k, method),
-             "copy_only": bool(not v["transfer"] and v.get("copy_transfer")),
+             "copy_only": tuple(v["transfer"]) == ("copy",),
              "prores": k.startswith("prores"), "fragmentable": v["ext"] in ("mp4", "mov")}
             for k, v in CODECS.items()]

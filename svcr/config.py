@@ -171,6 +171,9 @@ def normalize(raw: dict) -> dict:
     if cfg["control"].get("batch_mode") not in ("synchronized", "delayed"):
         errors.append("control.batch_mode must be 'synchronized' or 'delayed'")
 
+    if cfg["recording"].get("transfer_method") not in ("copy", "bmx"):
+        errors.append("recording.transfer_method must be 'copy' (binary copy) or 'bmx' (bmxtranswrap)")
+
     try:
         cfg["recording"]["transfer_limit_mbps"] = float(cfg["recording"]["transfer_limit_mbps"])
         if cfg["recording"]["transfer_limit_mbps"] < 0:

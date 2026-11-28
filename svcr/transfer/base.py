@@ -17,14 +17,18 @@ def available_methods() -> List[dict]:
             for k, v in _REGISTRY.items()]
 
 
+def effective(method: str) -> str:
+    """The method create() will really use ('copy' when the requested one is unavailable)."""
+    cls = _REGISTRY.get(method)
+    return method if cls is not None and cls.available else "copy"
+
+
 def create(method: str, channel_name: str, logger: logging.Logger,
            min_free_gb: float) -> "TransferStrategy":
-    cls = _REGISTRY.get(method)
-    if cls is None or not cls.available:
+    if effective(method) != method:
         logger.warning("[%s] transfer method '%s' not available, falling back to 'copy'",
                        channel_name, method)
-        cls = _REGISTRY["copy"]
-    return cls(channel_name, logger, min_free_gb)
+    return _REGISTRY[effective(method)](channel_name, logger, min_free_gb)
 
 
 class TransferStrategy(ABC):
