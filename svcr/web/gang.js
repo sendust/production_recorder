@@ -37,6 +37,21 @@ function hostSys(h) {
 const TILES = new Map();   // "host|channel" -> {node, body}
 const HOSTN = new Map();   // host id -> {sec, hd, sys, tiles}
 
+// Drop selected keys that no longer match a registered channel (host removed or registered
+// again under another id, channel removed). The selection lives in localStorage, so stale
+// keys otherwise inflate "선택 N채널" (e.g. 10 with 5 channels). An offline host reports no
+// channels: keep its keys until it is back, as long as the host is still registered.
+function pruneSel() {
+  let changed = false;
+  for (const k of [...SEL]) {
+    const [hid, cid] = k.split("|");
+    const h = HOSTS.find(x => x.id === hid);
+    const ok = h && (!h.online || !h.channels.length ? true : h.channels.some(c => String(c.id) === cid));
+    if (!ok) { SEL.delete(k); changed = true; }
+  }
+  if (changed) saveSel();
+}
+
 function tile(h, c) {
   const k = key(h.id, c.id);
   const rec = c.state === "RECORDING";
@@ -239,8 +254,8 @@ function setTheme(t) {
   document.getElementById("liveChk").onchange = e => setLive(e.target.checked);
   const r = await api("GET", "/api/v1/gang");
   HOSTS = r.hosts; GCFG = r.config;
-  saveSel(); setLive(LIVE_ON);
-  subscribe(["gang"], { gang: hosts => { HOSTS = hosts; render(); updateScopeNote(); } });
+  pruneSel(); saveSel(); setLive(LIVE_ON);
+  subscribe(["gang"], { gang: hosts => { HOSTS = hosts; pruneSel(); render(); updateScopeNote(); } });
   setInterval(async () => { try { GCFG = (await api("GET", "/api/v1/gang")).config; } catch { /* ignore */ } }, 10000);
   setTheme(lsGet("gang.theme", "dark"));
   document.getElementById("themeBtn").onclick = () => {
