@@ -583,7 +583,9 @@ async function boot() {
     if (S.info) {
       pills.append(el("span", { class: "pill " + (S.info.mediamtx.reachable ? "ok" : "bad") }, "MediaMTX"),
         el("span", { class: "pill " + (S.info.nvenc.available ? "ok" : "warn") }, S.info.nvenc.available ? "NVENC" : "x264"),
-        el("span", { class: "pill" }, `전송: ${{ copy: "binary copy", bmx: "bmx" }[S.info.transfer_method] || S.info.transfer_method}`));
+        el("span", { class: "pill" + (S.info.transfer_warning ? " bad" : ""), title: S.info.transfer_warning || "" },
+          `전송: ${{ copy: "binary copy", bmx: "bmx" }[S.info.transfer_method] || S.info.transfer_method}`
+          + (S.info.transfer_warning ? ` ⚠ → ${{ copy: "binary copy" }[S.info.transfer_effective] || S.info.transfer_effective}` : "")));
     }
   });
   try { SCHEDULES = await api("GET", "/api/v1/schedules"); renderSchedules(); } catch { /* ignore */ }

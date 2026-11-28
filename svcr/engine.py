@@ -21,6 +21,7 @@ import threading
 import time
 from typing import Dict, Iterable, List, Optional, Union
 
+from . import transfer as transfer_mod
 from .channel import Channel
 from .config import ConfigError, ConfigStore, StateStore
 from .events import EventHub
@@ -154,6 +155,9 @@ class Engine:
         self.nvenc.cap = int(prev.get("nvenc_max_sessions", 3))
         self.nvenc.prefer = bool(prev.get("prefer_nvenc", True))
         self.nvenc.probe(self.ffmpeg)
+        transfer_mod.probe_all(log)
+        self._last_method = self.config.section("recording").get("transfer_method", "copy")
+        self._warn_transfer_method()
         self.mtx.start()
         for _ in range(20):  # give the first reachability check a moment
             if self.mtx.reachable:
@@ -184,7 +188,28 @@ class Engine:
         for ch in chans:
             ch.join(timeout=max(0.1, deadline - time.monotonic()))
 
+    def transfer_warning(self) -> str:
+        """Non-empty when the configured transfer method cannot be used (tool missing)."""
+        method = self.config.section("recording").get("transfer_method", "copy")
+        eff = transfer_mod.effective(method)
+        if eff == method:
+            return ""
+        detail = next((m["detail"] for m in transfer_mod.available_methods() if m["method"] == method), "")
+        return f"전송 방식 '{method}' 사용 불가 ({detail or 'not available'}) → '{eff}' 로 전송"
+
+    def _warn_transfer_method(self) -> None:
+        w = self.transfer_warning()
+        if w:
+            log.warning("transfer_method '%s' is configured but cannot be used - transfers use '%s' (%s)",
+                        self.config.section("recording").get("transfer_method"),
+                        transfer_mod.effective(self.config.section("recording").get("transfer_method")),
+                        w)
+
     def _on_config_change(self, cfg: dict) -> None:
+        method = cfg["recording"].get("transfer_method", "copy")
+        if method != getattr(self, "_last_method", None):
+            self._last_method = method
+            self._warn_transfer_method()
         prev = cfg["preview"]
         self.nvenc.cap = int(prev.get("nvenc_max_sessions", 3))
         self.nvenc.prefer = bool(prev.get("prefer_nvenc", True))
@@ -255,6 +280,9 @@ class Engine:
         return {"name": srv["name"], "version": VERSION, "uptime": time.time() - self.started_at,
                 "nvenc": self.nvenc.status(), "mediamtx": {**self.mtx.status(), "whep_port": m["whep_port"]},
                 "transfer_method": self.config.section("recording").get("transfer_method", "copy"),
+                "transfer_effective": transfer_mod.effective(
+                    self.config.section("recording").get("transfer_method", "copy")),
+                "transfer_warning": self.transfer_warning(),
                 "osc": {"enabled": self.osc.enabled, "port": self.osc.port}}
 
     def status_compact(self) -> dict:

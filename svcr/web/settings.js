@@ -187,6 +187,15 @@ function renderGlobal() {
   const r = CFG.recording, p = CFG.preview, m = CFG.mediamtx, c = CFG.control, w = CFG.watchdog, s = CFG.server;
   const staggerIn = bind(c, "batch_stagger_ms", "number");
   staggerIn.disabled = c.batch_mode === "synchronized";
+  // the selected method's external tool is missing on this server (checked at server start)
+  const methodWarnEl = el("div", { class: "wstat bad", style: "display:none" });
+  const methodWarn = () => {
+    const t = META.transfer_methods.find(m => m.method === r.transfer_method);
+    const bad = t && !t.available;
+    methodWarnEl.style.display = bad ? "" : "none";
+    methodWarnEl.textContent = bad ? `⚠ 이 서버에서 사용 불가: ${t.detail || "도구 없음"} — 저장하면 전송은 binary copy 로 진행됨` : "";
+  };
+  methodWarn();
   const tmplHelp = `토큰: ${META.filename_tokens.join(" ")} — {date}/{time} 은 세그먼트마다 갱신`;
   document.getElementById("fRecording").replaceChildren(
     field("파일명 규칙", bind(r, "filename_template", "text", { onchange: renderChannels }), tmplHelp),
@@ -196,9 +205,10 @@ function renderGlobal() {
       "녹화 쓰기를 방해할 수 있음. 그런 경우(녹화 시작 후 전송 ON)에만 이 속도로 제한해서 복사. " +
       "녹화 시작 전에 켜 둔 전송은 제한 없음 (녹화 속도만큼만 따라감). 기본 300, 0 = 제한 없음.\n\n" +
       "참고: 녹화 중에는 전송을 끌 수 없음 (켜는 것만 가능)"),
-    field("전송 방식", bind(r, "transfer_method", "select", { onchange: renderChannels,
+    field("전송 방식", el("div", { style: "display:grid;gap:4px" }, bind(r, "transfer_method", "select", { onchange: () => { methodWarn(); renderChannels(); },
       options: META.transfer_methods.map(t => ({ value: t.method,
-        label: `${{ copy: "binary copy (기본)", bmx: "bmx (bmxtranswrap)" }[t.method] || t.method}${t.available ? "" : " — bmxtranswrap 없음"}` })) }),
+        label: `${{ copy: "binary copy (기본)", bmx: "bmx (bmxtranswrap)" }[t.method] || t.method}${t.available ? "" : " — 사용 불가"}` })) }),
+      methodWarnEl),
       "binary copy (기본): 녹화 중인 파일을 바이트 그대로 따라가며 복사. 모든 코덱 (MXF / TS / MOV / MP4). " +
       "녹화가 끝나면 파일 앞부분(헤더)과 MXF partition 정보를 다시 맞춰 원본과 똑같은 파일이 됨.\n\n" +
       "bmx: 녹화 중인 MXF 를 bmxtranswrap 으로 읽어 새 OP1a MXF 로 재포장 (XDCAM HD422 50, ProRes MXF 만). " +

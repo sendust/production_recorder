@@ -91,8 +91,32 @@ class _BmxJob:
 class BmxTranswrapTransfer(TransferStrategy):
     method = "bmx"
     binary = shutil.which("bmxtranswrap")
-    available = binary is not None
+    available = binary is not None     # refined by probe() at server start
     description = "bmxtranswrap rewrap to OP1a MXF (fast to open, MXF only)"
+    detail = ""                        # version, or why it is not available
+
+    @classmethod
+    def probe(cls, logger) -> bool:
+        """Server start: is bmxtranswrap installed and does it really run? (`bmxtranswrap -v`)"""
+        path = shutil.which("bmxtranswrap")
+        if not path:
+            cls.binary, cls.available, cls.detail = None, False, "bmxtranswrap not found in PATH"
+        else:
+            try:
+                r = subprocess.run([path, "-v"], capture_output=True, text=True, timeout=10)
+                out = (r.stdout + r.stderr).strip().splitlines()
+                ver = next((l.split(",")[1].strip() for l in out if "bmx v" in l and "," in l), "")
+                if r.returncode != 0:
+                    raise OSError(f"'{path} -v' exited with rc={r.returncode}: {' / '.join(out[-2:])}")
+                cls.binary, cls.available, cls.detail = path, True, f"{ver or 'version ?'} ({path})"
+            except (OSError, subprocess.TimeoutExpired) as e:
+                cls.binary, cls.available, cls.detail = path, False, f"{path} does not run: {e}"
+        if cls.available:
+            logger.info("bmxtranswrap available: %s", cls.detail)
+        else:
+            logger.warning("bmxtranswrap NOT available: %s - transfer method 'bmx' falls back to "
+                           "binary copy", cls.detail)
+        return cls.available
 
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)

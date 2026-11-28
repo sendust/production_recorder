@@ -13,8 +13,16 @@ def register(cls: Type["TransferStrategy"]) -> Type["TransferStrategy"]:
 
 
 def available_methods() -> List[dict]:
-    return [{"method": k, "available": v.available, "description": v.description}
-            for k, v in _REGISTRY.items()]
+    return [{"method": k, "available": v.available, "description": v.description,
+             "detail": getattr(v, "detail", "")} for k, v in _REGISTRY.items()]
+
+
+def probe_all(logger: logging.Logger) -> None:
+    """Check the external tools of every method once at server start and log the result."""
+    for cls in _REGISTRY.values():
+        probe = getattr(cls, "probe", None)
+        if probe is not None:
+            probe(logger)
 
 
 def effective(method: str) -> str:

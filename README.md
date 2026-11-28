@@ -187,6 +187,10 @@ rec_path 여유 공간이 `min_free_gb` 아래로 떨어지면 녹화를 정지�
   - 녹화 중에 켠 전송: `transfer_limit_mbps` 를 원본 데이터 속도 대비 배속으로 바꿔 `--rt` 로 제한합니다(최소 1.2배속).
   - 결과는 원본과 바이트가 다른 새 파일입니다(같은 영상·오디오, 다른 MXF 구조). 카드의 % 는 원본 대비 출력 크기라 근사치입니다.
   - 서버 종료 시: 닫힌 파일의 재포장은 끝날 때까지(최대 30초) 기다립니다.
+  - 서버 시작 시 `bmxtranswrap -v` 를 실행해 확인하고 로그에 남깁니다: `bmxtranswrap available: bmx v1.7.31 (/usr/local/bin/bmxtranswrap)`.
+    없거나 실행되지 않으면 `bmxtranswrap NOT available: …` 경고를 남깁니다.
+    전송 방식이 `bmx` 인데 쓸 수 없으면(시작 시, 또는 설정을 bmx 로 바꿀 때) 경고를 남기고 binary copy 로 전송합니다.
+    이때 메인 화면 상단 표시가 빨간 `전송: bmx ⚠ → binary copy` 로 바뀌고, 설정 화면의 전송 방식 아래에도 경고가 표시됩니다(`/api/v1/info` 의 `transfer_warning`).
 
 ## 외부 제어
 

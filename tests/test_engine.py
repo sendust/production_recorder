@@ -509,3 +509,27 @@ def test_bmx_transfer_rewrap(engine, monkeypatch):
     for name in out:
         assert abs(probe(rec / name) - probe(nas / name)) <= 1.0, name
         assert rip_entries(nas / name) <= 5, name                  # header, body, index, footer
+
+
+def test_bmx_probe_and_missing_tool_warning(engine, monkeypatch, caplog):
+    """Server start probes bmxtranswrap; a configured but unusable 'bmx' is warned about
+    (log + /api/v1/info + meta) and transfers fall back to binary copy."""
+    import logging
+    import svcr.transfer as transfer_mod
+    from svcr.transfer.bmx import BmxTranswrapTransfer as B
+    eng, _, _ = engine
+    monkeypatch.setattr(B, "available", B.available)
+    monkeypatch.setattr(B, "binary", B.binary)
+    monkeypatch.setattr(B, "detail", B.detail)
+    monkeypatch.setattr("shutil.which", lambda name, *a, **k: None if name == "bmxtranswrap" else "/usr/bin/" + name)
+    with caplog.at_level(logging.INFO):
+        assert B.probe(logging.getLogger("svcr.engine")) is False
+        eng.config.update(lambda c: c["recording"].update(transfer_method="bmx"))
+    msgs = [r.getMessage() for r in caplog.records]
+    assert any("bmxtranswrap NOT available: bmxtranswrap not found in PATH" in m for m in msgs), msgs
+    assert any("transfer_method 'bmx' is configured but cannot be used - transfers use 'copy'" in m for m in msgs), msgs
+    info = eng.info()
+    assert info["transfer_effective"] == "copy" and "bmx" in info["transfer_warning"]
+    meta = {m["method"]: m for m in transfer_mod.available_methods()}
+    assert meta["bmx"]["available"] is False and "not found" in meta["bmx"]["detail"]
+    assert transfer_mod.create("bmx", "T", logging.getLogger("t"), 1).method == "copy"
