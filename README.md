@@ -66,6 +66,22 @@ cp config.example.json config.json     # 또는 빈 상태로 시작해서 웹 �
 필요한 것: Linux, Python 3.10+, DeckLink 지원 ffmpeg, [MediaMTX](https://github.com/bluenviron/mediamtx) (API 사용 `api: true` 권장),
 (선택) NVIDIA GPU(프리뷰 NVENC).
 
+### ffmpeg 패치: 녹화 시작 컬러바 제거 (`patches/ffmpeg-decklink-wait_for_signal.patch`)
+
+DeckLink 입력을 열면 카드가 SDI 신호에 lock 할 때까지 0.3~1초(9~32 프레임) 동안 "no input source" 프레임이 들어오고,
+stock ffmpeg 은 여기에 컬러바를 그려 넣습니다(`signal_loss_action=bars`). 그래서 매 녹화가 컬러바 몇 프레임으로 시작했습니다.
+패치는 DeckLink 입력에 `-wait_for_signal <초>` 옵션을 추가합니다: 캡처 시작 시 신호가 lock 될 때까지 비디오·오디오를 함께 버리고
+(둘 다 0 에서 같이 시작), 시간이 지나도 신호가 없으면 평소처럼 캡처합니다. 녹화 도중의 신호 끊김은 기존처럼 컬러바입니다.
+
+svcr 는 시작 시 ffmpeg 이 이 옵션을 지원하는지 확인해서(`DeckLink wait_for_signal supported` 로그) 지원할 때만 `-wait_for_signal 2` 를 붙입니다.
+stock ffmpeg 이면 경고만 남기고 예전처럼 동작합니다.
+
+```bash
+cd ~/ffmpeg && git apply ~/svcr2026_allnew/patches/ffmpeg-decklink-wait_for_signal.patch   # 이미 적용돼 있으면 생략
+nice make -j16 ffmpeg ffprobe
+sudo install -m 755 ffmpeg ffprobe /usr/local/bin/ && sudo systemctl restart svcr2
+```
+
 MediaMTX API 를 쓸 수 없으면 `GET /api/v1/mediamtx/yaml` 결과를 mediamtx.yml 의 `paths:` 에 넣으면 됩니다.
 
 서비스 등록: `deploy/svcr2.service` (설치 방법은 파일 머리말). 기존 `svcr2026.service` 와 `Conflicts=` 로 묶여 있어 동시에 실행되지 않음.

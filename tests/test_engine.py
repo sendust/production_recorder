@@ -259,7 +259,7 @@ def test_slow_encoder_restart_backoff_and_reset(engine, monkeypatch):
     eng.config.update(lambda c: c["channels"][0].update(segment_minutes=10))
     real_input = ffcmd.input_args
 
-    def half_speed(ch, test):     # simulate a CPU-starved encoder: input delivered at 0.5x
+    def half_speed(ch, test, wait_for_signal=0.0):     # simulate a CPU-starved encoder: input delivered at 0.5x
         return ["-readrate", "0.5"] + real_input(ch, True)[1:3] + ["-i", "testsrc2=size=1920x1080:rate=60000/1001",
                 "-readrate", "0.5", "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000"]
     monkeypatch.setattr(ffcmd, "input_args", half_speed)

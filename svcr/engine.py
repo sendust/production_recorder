@@ -45,6 +45,29 @@ ALL_ACTIONS = sorted(list(ACTIONS) + list(TOGGLES) + list(CONFIG_ACTIONS) + ["se
 STAGGERED = ("rec_start", "rec_stop", "rec_toggle", "monitor_on", "monitor_off", "monitor_toggle")
 
 
+# Seconds the patched DeckLink input waits for the card to lock before it starts
+# capturing (drops the colour-bar "no input source" frames at record start).
+DECKLINK_WAIT_FOR_SIGNAL = 2.0
+
+
+def probe_decklink_wait_for_signal(ffmpeg: str) -> bool:
+    """Does this ffmpeg's DeckLink input have the local `wait_for_signal` option?
+    (Our patched build; stock ffmpeg would reject the option and fail to start.)"""
+    try:
+        r = subprocess.run([ffmpeg, "-hide_banner", "-h", "demuxer=decklink"],
+                           capture_output=True, text=True, timeout=20)
+        ok = "wait_for_signal" in r.stdout
+    except Exception:
+        ok = False
+    if ok:
+        log.info("DeckLink wait_for_signal supported: record starts without colour-bar frames "
+                 "(waits up to %gs for input lock)", DECKLINK_WAIT_FOR_SIGNAL)
+    else:
+        log.warning("DeckLink wait_for_signal NOT supported by %s - recordings start with a few "
+                    "colour-bar frames while the card locks (install the patched ffmpeg)", ffmpeg)
+    return ok
+
+
 class NvencAllocator:
     def __init__(self):
         self.available = False
@@ -96,6 +119,7 @@ class Engine:
         self.hub = EventHub()
         self.ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
         self.nvenc = NvencAllocator()
+        self.wait_for_signal = 0.0   # set by start() when ffmpeg supports it
         self.channels: Dict[int, Channel] = {}
         self._ch_lock = threading.RLock()
         self._poke = threading.Event()
@@ -155,6 +179,7 @@ class Engine:
         self.nvenc.cap = int(prev.get("nvenc_max_sessions", 3))
         self.nvenc.prefer = bool(prev.get("prefer_nvenc", True))
         self.nvenc.probe(self.ffmpeg)
+        self.wait_for_signal = DECKLINK_WAIT_FOR_SIGNAL if probe_decklink_wait_for_signal(self.ffmpeg) else 0.0
         transfer_mod.probe_all(log)
         self._last_method = self.config.section("recording").get("transfer_method", "copy")
         self._warn_transfer_method()

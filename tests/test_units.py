@@ -156,3 +156,17 @@ def test_batch_mode_validation():
     assert normalize({"control": {"batch_mode": "synchronized"}})["control"]["batch_mode"] == "synchronized"
     with pytest.raises(ConfigError, match="batch_mode"):
         normalize({"control": {"batch_mode": "sometimes"}})
+
+
+def test_wait_for_signal_option():
+    # only passed when the (patched) ffmpeg supports it; an input option, so before -i
+    cmd = build_command(CH, record=True, test=False, profile=get_profile("xdcam50"), output_path="/r/x.mxf")
+    assert "-wait_for_signal" not in cmd
+    cmd = build_command(CH, record=True, test=False, profile=get_profile("xdcam50"),
+                        output_path="/r/x.mxf", wait_for_signal=2.0)
+    i = cmd.index("-wait_for_signal")
+    assert cmd[i + 1] == "2" and i < cmd.index("-i")
+    # never for the lavfi test source
+    cmd = build_command(CH, record=True, test=True, profile=get_profile("xdcam50"),
+                        output_path="/r/x.mxf", wait_for_signal=2.0)
+    assert "-wait_for_signal" not in cmd

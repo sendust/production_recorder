@@ -73,7 +73,7 @@ def dropframe_timecode(now: Optional[datetime] = None) -> str:
     return f"{now.hour:02d}:{now.minute:02d}:{now.second:02d};{ff:02d}"
 
 
-def input_args(ch: dict, test: bool) -> List[str]:
+def input_args(ch: dict, test: bool, wait_for_signal: float = 0.0) -> List[str]:
     if test:
         return ["-re", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=60000/1001",
                 "-re", "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000:beep_factor=4"]
@@ -82,6 +82,8 @@ def input_args(ch: dict, test: bool) -> List[str]:
     depth = str(ch.get("audio_depth") or 16)
     return (["-f", "decklink", "-format_code", ch.get("format_code") or "Hi59", "-channels", "8",
              "-audio_depth", depth]
+            # patched ffmpeg only: drop the card's "no input" frames (colour bars) at start
+            + (["-wait_for_signal", f"{wait_for_signal:g}"] if wait_for_signal > 0 else [])
             + shlex.split(ch.get("input_extra") or "")
             + ["-i", ch["device"]])
 
@@ -97,7 +99,8 @@ def _preview_video_args(plan: PreviewPlan) -> List[str]:
 def build_command(ch: dict, *, record: bool, test: bool, profile: Optional[CodecProfile],
                   output_path: str = "", segmented: bool = False, segment_sec: float = 3600,
                   preview: Optional[PreviewPlan] = None, timecode: str = "",
-                  ffmpeg: str = "ffmpeg", fragmented: bool = False) -> List[str]:
+                  ffmpeg: str = "ffmpeg", fragmented: bool = False,
+                  wait_for_signal: float = 0.0) -> List[str]:
     if not record and preview is None:
         raise ValueError("nothing to do: neither record nor preview")
     vin = "[0:v]"
@@ -153,7 +156,7 @@ def build_command(ch: dict, *, record: bool, test: bool, profile: Optional[Codec
 
     cmd = [ffmpeg, "-hide_banner", "-y", "-loglevel", "level+info",
            "-nostats", "-stats_period", "0.5", "-progress", "pipe:1"]
-    cmd += input_args(ch, test)
+    cmd += input_args(ch, test, wait_for_signal)
     cmd += ["-filter_complex", ";".join(graph)]
 
     if record and profile:

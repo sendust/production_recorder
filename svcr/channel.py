@@ -301,7 +301,8 @@ class Channel(threading.Thread):
                                 output_path=out or "", segmented=segmented,
                                 segment_sec=float(cfg["segment_minutes"]) * 60, preview=preview,
                                 timecode=dropframe_timecode(), ffmpeg=self.ctx.ffmpeg,
-                                fragmented=bool(cfg.get("fragmented")))
+                                fragmented=bool(cfg.get("fragmented")),
+                                wait_for_signal=getattr(self.ctx, "wait_for_signal", 0.0))
         except Exception as e:
             self._release_nvenc()
             self._schedule_retry(f"cannot start: {e}")
