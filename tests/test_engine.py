@@ -664,3 +664,67 @@ def test_gang_last_host_removal_is_published(engine):
     assert wait_for(lambda: [h["id"] for h in (eng.hub.latest("gang") or [])] == ["h1"], 10)
     eng.config.update(lambda c: c["gang"].update(hosts=[]))
     assert wait_for(lambda: eng.hub.latest("gang") == [], 10)
+
+
+def test_sigterm_stops_ffmpeg(tmp_path):
+    """`kill <svcr pid>` (SIGTERM) must stop the encoders. uvicorn re-raises SIGTERM after its
+    own shutdown; with the default handler the process died before engine.shutdown() and the
+    ffmpeg children (own session) kept recording as orphans."""
+    import signal
+    import socket
+    import sys
+    import urllib.request
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    cfg = {"server": {"name": "T", "host": "127.0.0.1", "port": port},
+           "mediamtx": {"rtsp_url": "rtsp://127.0.0.1:1", "api_url": ""},
+           "preview": {"enabled": False}, "control": {"osc_enabled": False},
+           "recording": {"min_free_gb": 0.1},
+           "channels": [{"id": 1, "name": "A", "device": "X1", "codec": "mpeg2ts",
+                         "rec_path": str(tmp_path / "rec"), "segment_enabled": False}]}
+    (tmp_path / "config.json").write_text(json.dumps(cfg))
+    base = f"http://127.0.0.1:{port}"
+    srv = subprocess.Popen([sys.executable, "-m", "svcr", "-c", str(tmp_path / "config.json")],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    pid = None
+    try:
+        def get(path):
+            return json.loads(urllib.request.urlopen(base + path, timeout=2).read())
+
+        def post(path):
+            urllib.request.urlopen(urllib.request.Request(base + path, method="POST"), timeout=2).read()
+
+        def up():
+            try:
+                get("/api/v1/info")
+                return True
+            except OSError:
+                return False
+        assert wait_for(up, 20)
+        post("/api/v1/channels/1/test_on")
+        post("/api/v1/channels/1/rec_start")
+        assert wait_for(lambda: get("/api/v1/channels/1").get("current_file"), 20)
+        pid = get("/api/v1/channels/1")["pid"]
+        assert pid
+        srv.send_signal(signal.SIGTERM)
+        srv.wait(timeout=40)
+
+        def gone():
+            try:
+                os.kill(pid, 0)
+                with open(f"/proc/{pid}/stat") as f:      # a zombie counts as gone
+                    return f.read().split(") ")[1][0] == "Z"
+            except (ProcessLookupError, FileNotFoundError):
+                return True
+        assert wait_for(gone, 10), "ffmpeg survived SIGTERM of the server"
+        log = (tmp_path / "log" / "svcr.log").read_text()
+        assert "engine shutting down" in log and "bye" in log
+    finally:
+        if srv.poll() is None:
+            srv.kill()
+        if pid:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass

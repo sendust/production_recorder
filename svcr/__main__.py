@@ -5,6 +5,7 @@ import argparse
 import logging
 import logging.handlers
 import os
+import signal
 import sys
 
 import uvicorn
@@ -43,6 +44,15 @@ def main() -> None:
     srv = engine.config.section("server")
     host, port = args.host or srv["host"], args.port or srv["port"]
 
+    # SIGTERM (kill, docker stop, systemctl with KillSignal=SIGTERM) must stop the encoders too.
+    # uvicorn catches SIGTERM, shuts the HTTP server down and then re-raises the signal with
+    # the previous handler; with the default handler that kills the process before the
+    # `finally` below, and the ffmpeg children (own session) keep recording as orphans.
+    # Turning SIGTERM into an exception lets engine.shutdown() run, like Ctrl+C / SIGINT.
+    def _sigterm(signum, frame):
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM, _sigterm)
+
     engine.start()
     app = create_app(engine)
     config = uvicorn.Config(app, host=host, port=port, log_level="warning", access_log=False,
@@ -51,9 +61,10 @@ def main() -> None:
     root.info("SVCR listening on http://%s:%d", host, port)
     try:
         server.run()
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, SystemExit):
         pass
     finally:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)   # a 2nd SIGTERM must not cut the shutdown short
         engine.shutdown()
         root.info("bye")
 
