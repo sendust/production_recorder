@@ -76,7 +76,7 @@ GET /api/v1/tally?format=json -> {"1":"REC","2":"MON","3":"STOP"}
 | GET | `/api/v1/channels` | | 채널 전체 상세 상태 |
 | GET | `/api/v1/channels/{id}` | | 채널 하나 |
 | POST | `/api/v1/channels/{id}/{action}` | `{"value": ...}` (선택) | 채널 하나 제어 |
-| POST | `/api/v1/batch` | `{"channels": [1,2] \| "all", "action": "...", "value": ...}` | 여러 채널 제어 |
+| POST | `/api/v1/batch` | `{"channels": [1,2] \| "all", "action": "...", "value": ..., "start_at": 1764390003.0}` | 여러 채널 제어. `start_at`(선택, epoch 초): NTP 동기 시작 시각 — rec_start/rec_toggle 에서, 이 호스트의 NTP 시작이 켜져 있을 때 모든 채널이 이 시각의 프레임부터 녹화 (Gang 이 사용) |
 | GET | `/api/v1/channels/{id}/ffmpeg-log` | | ffmpeg 명령 + 마지막 로그 |
 | GET | `/api/v1/events?topics=channels,sysinfo,log,schedules,gang,filecopy` | | SSE 스트림 |
 | GET / PUT | `/api/v1/config` | config 전체 | 설정 읽기/저장 (검증 실패 시 400) |

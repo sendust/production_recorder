@@ -170,3 +170,29 @@ def test_wait_for_signal_option():
     cmd = build_command(CH, record=True, test=True, profile=get_profile("xdcam50"),
                         output_path="/r/x.mxf", wait_for_signal=2.0)
     assert "-wait_for_signal" not in cmd
+
+
+def test_ntp_start_target_and_args():
+    from datetime import datetime
+    from svcr import ntpstart
+    base = datetime(2026, 11, 29, 12, 0, 0, 300000).timestamp()
+    t = ntpstart.target(base, 2.0, 1.0)                     # 12:00:02.3 -> 12:00:03.000
+    assert ntpstart.fmt(t) == "12:00:03.000"
+    assert ntpstart.fmt(ntpstart.target(base, 2.0, 0)) == "12:00:02.300"   # no rounding
+    assert ntpstart.fmt(ntpstart.target(base, 2.0, 5.0)) == "12:00:05.000"
+    # commands a few ms apart pick the same start
+    assert ntpstart.target(base + 0.004, 2.0, 1.0) == t
+    exact = datetime(2026, 11, 29, 12, 0, 1).timestamp()     # already on a boundary: kept
+    assert ntpstart.target(exact - 2.0, 2.0, 1.0) == exact
+    cmd = build_command(CH, record=True, test=False, profile=get_profile("xdcam50"), output_path="/r/x.mxf",
+                        wait_for_ntp="12:00:03.000", ntp_timeout=4.5)
+    i = cmd.index("-wait_for_ntp")
+    assert cmd[i + 1] == "12:00:03.000" and cmd[cmd.index("-wait_for_ntp_timeout") + 1] == "4.5"
+    assert i < cmd.index("-i")
+    assert "-wait_for_ntp" not in build_command(CH, record=True, test=True, profile=get_profile("xdcam50"),
+                                                output_path="/r/x.mxf", wait_for_ntp="12:00:03.000")
+    assert "-wait_for_ntp" not in build_command(CH, record=True, test=False, profile=get_profile("xdcam50"),
+                                                output_path="/r/x.mxf")
+    assert normalize({"channels": [], "recording": {"ntp_start": True}})["recording"]["ntp_lead_sec"] == 2.0
+    with pytest.raises(ConfigError, match="ntp_lead_sec"):
+        normalize({"channels": [], "recording": {"ntp_lead_sec": 0.1}})

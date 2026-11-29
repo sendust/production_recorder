@@ -66,21 +66,25 @@ cp config.example.json config.json     # 또는 빈 상태로 시작해서 웹 �
 필요한 것: Linux, Python 3.10+, DeckLink 지원 ffmpeg, [MediaMTX](https://github.com/bluenviron/mediamtx) (API 사용 `api: true` 권장),
 (선택) NVIDIA GPU(프리뷰 NVENC).
 
-### ffmpeg 패치: 녹화 시작 컬러바 제거 (`patches/ffmpeg-decklink-wait_for_signal.patch`)
+### ffmpeg 패치: NTP 동기 녹화 시작 (`patches/ffmpeg-decklink-wait_for_ntp.patch`)
 
-DeckLink 입력을 열면 카드가 SDI 신호에 lock 할 때까지 0.3~1초(9~32 프레임) 동안 "no input source" 프레임이 들어오고,
-stock ffmpeg 은 여기에 컬러바를 그려 넣습니다(`signal_loss_action=bars`). 그래서 매 녹화가 컬러바 몇 프레임으로 시작했습니다.
-패치는 DeckLink 입력에 `-wait_for_signal <초>` 옵션을 추가합니다: 캡처 시작 시 신호가 lock 될 때까지 비디오·오디오를 함께 버리고
-(둘 다 0 에서 같이 시작), 시간이 지나도 신호가 없으면 평소처럼 캡처합니다. 녹화 도중의 신호 끊김은 기존처럼 컬러바입니다.
+현재 설치된 ffmpeg 은 DeckLink 입력에 `-wait_for_ntp "HH:MM:SS.fff"` / `-wait_for_ntp_timeout <초>` 옵션이 있는 빌드입니다.
+시스템 시계(NTP/PTP)가 그 시각에 이를 때까지 영상·소리를 함께 버리다가 그 시각에 가장 가까운 프레임부터 캡처합니다
+(프레임 시각은 DeckLink 하드웨어 시계로 계산). 빌드·설치·되돌리기는 `decklink-wait-for-ntp` skill 문서와 `~/ffmpeg-backup/` 참고.
+예전 `wait_for_signal` 패치(녹화 시작 컬러바 제거)는 되돌렸고(`patches/ffmpeg-decklink-wait_for_signal.patch` 보관),
+NTP 시작 대기가 신호 lock 전의 컬러바 프레임도 함께 버립니다(시작 여유 1.5초 이상일 때).
 
-svcr 는 시작 시 ffmpeg 이 이 옵션을 지원하는지 확인해서(`DeckLink wait_for_signal supported` 로그) 지원할 때만 `-wait_for_signal 2` 를 붙입니다.
-stock ffmpeg 이면 경고만 남기고 예전처럼 동작합니다.
-
-```bash
-cd ~/ffmpeg && git apply ~/svcr2026_allnew/patches/ffmpeg-decklink-wait_for_signal.patch   # 이미 적용돼 있으면 생략
-nice make -j16 ffmpeg ffprobe
-sudo install -m 755 ffmpeg ffprobe /usr/local/bin/ && sudo systemctl restart svcr2
-```
+**설정 → 녹화/파일명 → "NTP 동기 녹화 시작"** (`recording.ntp_start`, 기본 꺼짐):
+- REC 명령을 받으면 시작 시각 = `지금 + 시작 여유(ntp_lead_sec, 기본 2초)` 를 `시각 단위(ntp_align_sec, 기본 1초)` 로 올림 (예: 12:00:03.000)
+  을 정하고 `-wait_for_ntp 12:00:03.000 -wait_for_ntp_timeout <대기+3초>` 로 ffmpeg 을 시작합니다.
+- 한 번의 명령으로 시작하는 채널은 모두 같은 시각을 씁니다: REC ALL(순차 모드면 `채널 간 지연 × (채널 수-1)` 을 여유에 더함), 예약 녹화,
+  Gang(Gang 호스트가 정한 시각을 `/api/v1/batch` 의 `start_at` 으로 모든 호스트에 보냄 — 각 호스트도 이 옵션이 켜져 있어야 적용).
+  시각은 epoch 로 전달하고 각 호스트가 자기 시간대로 바꾸므로 호스트 시간대가 달라도 됩니다.
+- MXF 타임코드와 녹화 경과 시간도 그 시각 기준. 기다리는 동안 카드는 "START … NTP 시작 HH:MM:SS.fff 대기", 워치독은 그 시각까지 판정하지 않음.
+- 워치독 재시작·세그먼트 전환·TEST 신호에는 적용하지 않음(바로 시작). 시작 시각이 이미 지났으면 경고 후 바로 시작.
+- 서버 시작 시 ffmpeg 이 옵션을 지원하는지 확인(`DeckLink wait_for_ntp supported` 로그)해서 지원할 때만 붙입니다. 지원하지 않거나
+  시스템 시계가 NTP 동기화되지 않았으면(timedatectl) 설정 화면과 메인 화면 "NTP 시작 ⚠" 표시로 경고합니다.
+- 프레임 단위로 맞추려면 입력이 genlock 되어 있고 호스트 시계가 LAN NTP(chrony) 또는 PTP 로 1 ms 이내로 맞아야 합니다.
 
 MediaMTX API 를 쓸 수 없으면 `GET /api/v1/mediamtx/yaml` 결과를 mediamtx.yml 의 `paths:` 에 넣으면 됩니다.
 

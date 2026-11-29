@@ -1,0 +1,220 @@
+diff --git a/doc/indevs.texi b/doc/indevs.texi
+index 31dfc098bb..0c55532565 100644
+--- a/doc/indevs.texi
++++ b/doc/indevs.texi
+@@ -420,6 +420,23 @@ Either sync could go wrong by 1 frame or in a rarer case
+ @option{timestamp_align} seconds.
+ Defaults to @samp{0}.
+ 
++@item wait_for_ntp
++Drop all input (video and audio) until the system clock reaches this time,
++then start capturing with the frame nearest to it. The syntax is
++@code{[YYYY-MM-DD ]HH:MM:SS[.frac][Z]}, local time unless @samp{Z} is given;
++with a time of day only, today is assumed (tomorrow if the time is more than 12
++hours in the past). The capture time of each frame is estimated from the card's
++hardware reference clock, so callback latency does not affect the decision.
++When the system clocks are synchronised (NTP or PTP) and the inputs are
++genlocked, several processes on several hosts start on the same input frame.
++Video and audio are dropped together and both start at timestamp 0.
++Mutually exclusive with @option{timestamp_align}. Not set by default.
++
++@item wait_for_ntp_timeout
++Maximum time to wait for @option{wait_for_ntp}, counted from opening the
++input. When it expires, capture starts anyway with a warning.
++Defaults to @samp{5}.
++
+ @item wait_for_tc (@emph{bool})
+ Drop frames till a frame with timecode is received. Sometimes serial timecode
+ isn't received with the first input frame. If that happens, the stored stream
+diff --git a/libavdevice/decklink_common.h b/libavdevice/decklink_common.h
+index 11430787ce..5e010f749d 100644
+--- a/libavdevice/decklink_common.h
++++ b/libavdevice/decklink_common.h
+@@ -191,6 +191,12 @@ struct decklink_ctx {
+     int channels;
+     int audio_depth;
+     unsigned long tc_seen;    // used with option wait_for_tc
++
++    /* used with option wait_for_ntp */
++    int ntp_wait;             // 1 while waiting for the wall-clock start time
++    int64_t ntp_target;       // start time, us since epoch (system clock)
++    int64_t ntp_deadline;     // give up waiting at this time, us since epoch
++    unsigned int ntp_dropped;
+ };
+ 
+ typedef enum { DIRECTION_IN, DIRECTION_OUT} decklink_direction_t;
+diff --git a/libavdevice/decklink_common_c.h b/libavdevice/decklink_common_c.h
+index 53d2c583e7..b06b5fd203 100644
+--- a/libavdevice/decklink_common_c.h
++++ b/libavdevice/decklink_common_c.h
+@@ -74,6 +74,8 @@ struct decklink_cctx {
+     int64_t timestamp_align;
+     int timing_offset;
+     int wait_for_tc;
++    char *wait_for_ntp;
++    int64_t wait_for_ntp_timeout;
+     DecklinkSignalLossAction signal_loss_action;
+ };
+ 
+diff --git a/libavdevice/decklink_dec.cpp b/libavdevice/decklink_dec.cpp
+index d1b7a67cd6..1e533d92f4 100644
+--- a/libavdevice/decklink_dec.cpp
++++ b/libavdevice/decklink_dec.cpp
+@@ -50,6 +50,7 @@ extern "C" {
+ #include "libavutil/time.h"
+ #include "libavutil/timecode.h"
+ #include "libavutil/mathematics.h"
++#include "libavutil/parseutils.h"
+ #include "libavutil/reverse.h"
+ #include "avdevice.h"
+ #if CONFIG_LIBZVBI
+@@ -60,6 +61,8 @@ extern "C" {
+ #include "decklink_common.h"
+ #include "decklink_dec.h"
+ 
++#include <time.h>
++
+ #define MAX_WIDTH_VANC 1920
+ const BMDDisplayMode AUTODETECT_DEFAULT_MODE = bmdModeNTSC;
+ 
+@@ -756,6 +759,74 @@ static int get_frame_timecode(AVFormatContext *avctx, decklink_ctx *ctx, AVTimec
+     return ret;
+ }
+ 
++static void format_wallclock(char *buf, size_t size, int64_t us)
++{
++    time_t sec = us / 1000000;
++    struct tm tmbuf;
++    size_t n = 0;
++    if (localtime_r(&sec, &tmbuf))
++        n = strftime(buf, size, "%Y-%m-%d %H:%M:%S", &tmbuf);
++    snprintf(buf + n, size - n, ".%06d", (int)(us % 1000000));
++}
++
++/* wait_for_ntp: returns 1 if this callback (video + audio) must be dropped. */
++static int ntp_gate(AVFormatContext *avctx, decklink_ctx *ctx,
++                    IDeckLinkVideoInputFrame_v14_2_1 *videoFrame)
++{
++    BMDTimeValue hw_now, hw_in_frame, hw_ticks_per_frame, frame_time, frame_dur;
++    int64_t now, frame_wall, latency = -1, half_frame;
++    AVRational fr = ctx->video_st->r_frame_rate;
++    char tbuf[64], fbuf[64], tcbuf[AV_TIMECODE_STR_SIZE] = "";
++
++    /* Estimate when the frame was captured on the system clock: callback time
++     * minus the frame's age measured on the card's hardware clock. This removes
++     * the driver/scheduler latency of the callback, which differs per host. */
++    if (videoFrame &&
++        videoFrame->GetHardwareReferenceTimestamp(AV_TIME_BASE, &frame_time, &frame_dur) == S_OK &&
++        ctx->dli->GetHardwareReferenceClock(AV_TIME_BASE, &hw_now, &hw_in_frame, &hw_ticks_per_frame) == S_OK) {
++        now = av_gettime();
++        latency = hw_now - frame_time;
++        if (latency < 0 || latency > AV_TIME_BASE)
++            latency = -1;
++    } else {
++        now = av_gettime();
++    }
++    frame_wall = latency >= 0 ? now - latency : now;
++
++    if (!videoFrame && now < ctx->ntp_deadline)
++        return 1;
++
++    /* start with the frame nearest to the target time */
++    half_frame = fr.num > 0 ? av_rescale(AV_TIME_BASE / 2, fr.den, fr.num) : 0;
++    if (frame_wall + half_frame < ctx->ntp_target && now < ctx->ntp_deadline) {
++        ctx->ntp_dropped++;
++        return 1;
++    }
++
++    ctx->ntp_wait = 0;
++    format_wallclock(tbuf, sizeof(tbuf), ctx->ntp_target);
++    format_wallclock(fbuf, sizeof(fbuf), frame_wall);
++    if (videoFrame && ctx->tc_format) {
++        AVTimecode tc;
++        if (get_frame_timecode(avctx, ctx, &tc, videoFrame) >= 0)
++            av_timecode_make_string(&tc, tcbuf, 0);
++    }
++    if (frame_wall + half_frame < ctx->ntp_target)
++        av_log(avctx, AV_LOG_WARNING, "wait_for_ntp: timeout before target %s - "
++               "capturing anyway (frame %s, dropped %u frame(s))\n",
++               tbuf, fbuf, ctx->ntp_dropped);
++    else
++        av_log(avctx, AV_LOG_INFO, "wait_for_ntp: capture start target %s, first frame %s "
++               "(%+.3f ms, callback latency %s%.3f ms%s), dropped %u frame(s)%s%s\n",
++               tbuf, fbuf, (frame_wall - ctx->ntp_target) / 1000.0,
++               latency >= 0 ? "" : "unknown ", latency >= 0 ? latency / 1000.0 : 0.0,
++               latency >= 0 ? "" : ", using callback time",
++               ctx->ntp_dropped, tcbuf[0] ? ", timecode " : "", tcbuf);
++    if (videoFrame && (videoFrame->GetFlags() & bmdFrameHasNoInputSource))
++        av_log(avctx, AV_LOG_WARNING, "wait_for_ntp: no input signal on the first captured frame\n");
++    return 0;
++}
++
+ HRESULT decklink_input_callback::VideoInputFrameArrived(
+     IDeckLinkVideoInputFrame_v14_2_1 *videoFrame, IDeckLinkAudioInputPacket *audioFrame)
+ {
+@@ -786,6 +857,12 @@ HRESULT decklink_input_callback::VideoInputFrameArrived(
+         }
+     }
+ 
++    // Drop everything (video and audio) until the system clock (NTP/PTP
++    // disciplined) reaches the wait_for_ntp time, so several capture processes
++    // on several hosts start on the same input frame.
++    if (ctx->ntp_wait && ntp_gate(avctx, ctx, videoFrame))
++        return S_OK;
++
+     ctx->frameCount++;
+     if (ctx->audio_pts_source == PTS_SRC_WALLCLOCK || ctx->video_pts_source == PTS_SRC_WALLCLOCK)
+         wallclock = av_gettime_relative();
+@@ -1149,6 +1226,39 @@ av_cold int ff_decklink_read_header(AVFormatContext *avctx)
+             goto error;
+     }
+ 
++    if (cctx->wait_for_ntp && cctx->wait_for_ntp[0]) {
++        const char *ts = cctx->wait_for_ntp;
++        int64_t now = av_gettime();
++        char tbuf[64];
++        if (cctx->timestamp_align) {
++            av_log(avctx, AV_LOG_ERROR, "options wait_for_ntp and timestamp_align are mutually exclusive\n");
++            ret = AVERROR(EINVAL);
++            goto error;
++        }
++        if (av_parse_time(&ctx->ntp_target, ts, 0) < 0) {
++            av_log(avctx, AV_LOG_ERROR, "Invalid wait_for_ntp time '%s', "
++                   "expected [YYYY-MM-DD ]HH:MM:SS[.frac][Z]\n", ts);
++            ret = AVERROR(EINVAL);
++            goto error;
++        }
++        /* time of day only: a time far in the past means tomorrow (midnight wrap) */
++        if (!strpbrk(ts, "-Tt ") && ctx->ntp_target < now - 12LL * 3600 * AV_TIME_BASE)
++            ctx->ntp_target += 24LL * 3600 * AV_TIME_BASE;
++        ctx->ntp_deadline = now + cctx->wait_for_ntp_timeout;
++        ctx->ntp_wait = 1;
++        format_wallclock(tbuf, sizeof(tbuf), ctx->ntp_target);
++        if (ctx->ntp_target < now)
++            av_log(avctx, AV_LOG_WARNING, "wait_for_ntp: target %s already passed %.3f s ago - "
++                   "capture starts with the first frame\n", tbuf, (now - ctx->ntp_target) / 1e6);
++        else if (ctx->ntp_target > ctx->ntp_deadline)
++            av_log(avctx, AV_LOG_WARNING, "wait_for_ntp: target %s is %.3f s away, beyond "
++                   "wait_for_ntp_timeout (%.3f s) - capture will start at the timeout\n",
++                   tbuf, (ctx->ntp_target - now) / 1e6, cctx->wait_for_ntp_timeout / 1e6);
++        else
++            av_log(avctx, AV_LOG_INFO, "wait_for_ntp: waiting %.3f s for %s\n",
++                   (ctx->ntp_target - now) / 1e6, tbuf);
++    }
++
+     /* Check audio bit depth option for valid values: 16 or 32 */
+     switch (cctx->audio_depth) {
+         case 16:
+diff --git a/libavdevice/decklink_dec_c.c b/libavdevice/decklink_dec_c.c
+index b8cdb7bd8e..0e261041ee 100644
+--- a/libavdevice/decklink_dec_c.c
++++ b/libavdevice/decklink_dec_c.c
+@@ -100,6 +100,8 @@ static const AVOption options[] = {
+     { "audio_depth",   "audio bitdepth (16 or 32)", OFFSET(audio_depth),  AV_OPT_TYPE_INT,   { .i64 = 16}, 16, 32, DEC },
+     { "decklink_copyts", "copy timestamps, do not remove the initial offset", OFFSET(copyts), AV_OPT_TYPE_BOOL, { .i64 = 0 }, 0, 1, DEC },
+     { "timestamp_align", "capture start time alignment (in seconds)", OFFSET(timestamp_align), AV_OPT_TYPE_DURATION, { .i64 = 0 }, 0, INT_MAX, DEC },
++    { "wait_for_ntp",  "drop video and audio until the system (NTP) clock reaches this time of day, [YYYY-MM-DD ]HH:MM:SS[.frac], local time", OFFSET(wait_for_ntp), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, DEC },
++    { "wait_for_ntp_timeout", "maximum time to wait for wait_for_ntp, counted from opening the input", OFFSET(wait_for_ntp_timeout), AV_OPT_TYPE_DURATION, { .i64 = 5000000 }, 0, INT64_MAX, DEC },
+     { "wait_for_tc",     "drop frames till a frame with timecode is received. TC format must be set", OFFSET(wait_for_tc), AV_OPT_TYPE_BOOL, { .i64 = 0 }, 0, 1, DEC },
+     { "signal_loss_action", "action on signal loss", OFFSET(signal_loss_action), AV_OPT_TYPE_INT, { .i64 = SIGNAL_LOSS_BARS }, SIGNAL_LOSS_NONE, SIGNAL_LOSS_BARS, DEC, .unit = "signal_loss_action" },
+     { "none", "do not do anything (usually leads to black frames)", 0,  AV_OPT_TYPE_CONST, { .i64 = SIGNAL_LOSS_NONE }, 0, 0, DEC, .unit = "signal_loss_action"},

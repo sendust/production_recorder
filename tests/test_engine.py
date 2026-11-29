@@ -260,7 +260,7 @@ def test_slow_encoder_restart_backoff_and_reset(engine, monkeypatch):
     eng.config.update(lambda c: c["channels"][0].update(segment_minutes=10))
     real_input = ffcmd.input_args
 
-    def half_speed(ch, test, wait_for_signal=0.0):     # simulate a CPU-starved encoder: input delivered at 0.5x
+    def half_speed(ch, test, *_, **__):     # simulate a CPU-starved encoder: input delivered at 0.5x
         return ["-readrate", "0.5"] + real_input(ch, True)[1:3] + ["-i", "testsrc2=size=1920x1080:rate=60000/1001",
                 "-readrate", "0.5", "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000"]
     monkeypatch.setattr(ffcmd, "input_args", half_speed)
@@ -728,3 +728,49 @@ def test_sigterm_stops_ffmpeg(tmp_path):
                 os.kill(pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+
+
+def test_ntp_start_shared_by_batch(engine, caplog):
+    """REC with NTP start on: every channel of one batch gets the same -wait_for_ntp time
+    (now + lead [+ stagger] rounded up), watchdog restarts don't wait, a gang-chosen time is
+    used as given, and the option is never passed when ffmpeg lacks it."""
+    import logging
+    import re
+    from svcr import ntpstart
+    eng, rec, _ = engine
+    eng.config.update(lambda c: (c["recording"].update(ntp_start=True, ntp_lead_sec=2.0, ntp_align_sec=1.0),
+                                 c["channels"][1].update(rec_path=c["channels"][0]["rec_path"] + "2"),
+                                 c["control"].update(batch_mode="synchronized")))
+    eng.ntp_supported = False
+    with caplog.at_level(logging.INFO, logger="svcr"):
+        eng.batch("all", "rec_start")
+        assert wait_for(lambda: "ffmpeg command:" in caplog.text and caplog.text.count("ffmpeg command:") >= 2, 15)
+    assert "-wait_for_ntp" not in caplog.text                      # unsupported ffmpeg: never passed
+    eng.batch("all", "rec_stop")
+    assert wait_for(lambda: all(eng.channel(i).snapshot()["state"] in ("STOPPED", "RETRY", "ERROR") for i in (1, 2)), 20)
+    eng.ntp_supported = True                                       # pretend the patched ffmpeg
+    caplog.clear()
+    t0 = time.time()
+    with caplog.at_level(logging.INFO, logger="svcr"):
+        eng.batch("all", "rec_start")
+        assert wait_for(lambda: len(re.findall(r"-wait_for_ntp (\S+)", caplog.text)) >= 2, 15)
+    targets = set(re.findall(r"-wait_for_ntp (\S+)", caplog.text))
+    assert len(targets) == 1, targets                              # one start time for the batch
+    want = ntpstart.fmt(ntpstart.target(t0, 2.0, 1.0))
+    assert targets == {want} or targets == {ntpstart.fmt(ntpstart.target(t0, 2.0, 1.0) + 1)}
+    assert eng.info()["ntp_start"]["active"] is True
+    # the fake DeckLink devices fail -> watchdog/retry restarts must start at once (no wait)
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="svcr"):
+        assert wait_for(lambda: "ffmpeg command:" in caplog.text, 20)
+    assert "-wait_for_ntp" not in caplog.text
+    eng.batch("all", "rec_stop")
+    assert wait_for(lambda: all(not eng.channel(i).snapshot()["record"] for i in (1, 2)), 10)
+    # gang: the controller's start time is used as given
+    caplog.clear()
+    at = ntpstart.target(time.time(), 4.0, 1.0)
+    with caplog.at_level(logging.INFO, logger="svcr"):
+        eng.batch([1], "rec_start", start_at=at)
+        assert wait_for(lambda: "-wait_for_ntp" in caplog.text, 15)
+    assert f"-wait_for_ntp {ntpstart.fmt(at)}" in caplog.text
+    eng.batch("all", "rec_stop")

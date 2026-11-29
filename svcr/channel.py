@@ -19,8 +19,10 @@ import queue
 import shutil
 import threading
 import time
+from datetime import datetime
 from typing import Optional
 
+from . import ntpstart
 from . import transfer as transfer_mod
 from .codecs import get_profile, transfer_ok
 from .ffcmd import PreviewPlan, build_command, dropframe_timecode, render_basename
@@ -66,6 +68,8 @@ class Channel(threading.Thread):
         # them (action wd_reset) - the UI shows the count and blinks the card
         self.wd_restarts = 0
         self.wd_last: Optional[dict] = None
+        self.ntp_start_at: Optional[float] = None   # NTP start time of the pending REC
+        self.ntp_hold_until = 0.0                   # monotonic: ffmpeg waits for the NTP start until then
         self.next_start = 0.0
         self.last_size, self.size_changed_at = -1, 0.0
         self.last_size_check = self.last_rollover = self.last_disk_check = 0.0
@@ -171,6 +175,9 @@ class Channel(threading.Thread):
             self.session_tag = str(kw["session_tag"])
         if kw.get("delay"):
             self.next_start = max(self.next_start, time.monotonic() + float(kw["delay"]))
+        if new_session:
+            # NTP start time of this REC (engine/ntpstart.py); used once, by the first ffmpeg start
+            self.ntp_start_at = kw.get("start_at") or None
         if self.want["record"] and not before["record"]:
             if self.mode == "record":
                 # a STOP and a new REC arrived before the old recording was closed
@@ -297,12 +304,24 @@ class Channel(threading.Thread):
                         n += 1
             if mode == "monitor" and preview is None:
                 raise RuntimeError("monitor mode needs preview enabled")
+            # NTP-synchronised start: only the first ffmpeg of a REC (not watchdog restarts),
+            # only from a DeckLink input, and only while the start time is still ahead
+            ntp_at, self.ntp_start_at = (self.ntp_start_at if mode == "record" else None), None
+            if ntp_at and (test or time.time() > ntp_at - 0.05):
+                if not test:
+                    self.log.warning("[%s] NTP start %s already passed - starting at once",
+                                     self.name_, ntpstart.fmt(ntp_at))
+                ntp_at = None
+            tc_time = datetime.fromtimestamp(ntp_at) if ntp_at else None
             cmd = build_command(cfg, record=(mode == "record"), test=test, profile=profile,
                                 output_path=out or "", segmented=segmented,
                                 segment_sec=float(cfg["segment_minutes"]) * 60, preview=preview,
-                                timecode=dropframe_timecode(), ffmpeg=self.ctx.ffmpeg,
+                                timecode=dropframe_timecode(tc_time), ffmpeg=self.ctx.ffmpeg,
                                 fragmented=bool(cfg.get("fragmented")),
-                                wait_for_signal=getattr(self.ctx, "wait_for_signal", 0.0))
+                                wait_for_signal=getattr(self.ctx, "wait_for_signal", 0.0),
+                                wait_for_ntp=ntpstart.fmt(ntp_at) if ntp_at else "",
+                                # counted from opening the input: the wait plus margin
+                                ntp_timeout=(ntp_at - time.time() + 3.0) if ntp_at else 0.0)
         except Exception as e:
             self._release_nvenc()
             self._schedule_retry(f"cannot start: {e}")
@@ -331,13 +350,21 @@ class Channel(threading.Thread):
             self._speed_samples.clear()
         self.rt_speed, self.slow_since, self.realtime_since = None, None, None
         now = time.monotonic()
+        # no frames before the NTP start time: the watchdog counts from there
+        self.ntp_hold_until = now + (ntp_at - time.time()) if ntp_at else 0.0
+        now = max(now, self.ntp_hold_until)
         self.last_size, self.size_changed_at, self.last_size_check = -1, now, now
         if mode == "record":
             if not self.rec_started:
-                self.rec_started = time.time()
+                # NTP start: the recording begins at the start time, not when ffmpeg was spawned
+                self.rec_started = ntp_at or time.time()
             if not segmented:
                 self._file_opened(out)
-        self._set_state("STARTING", f"{mode}{' (TEST)' if test else ''}")
+        self._set_state("STARTING", f"{mode}{' (TEST)' if test else ''}"
+                        + (f" — NTP 시작 {ntpstart.fmt(ntp_at)} 대기" if ntp_at else ""))
+        if ntp_at:
+            self.log.info("[%s] NTP start: recording begins on the frame at %s (in %.2fs)",
+                          self.name_, ntpstart.fmt(ntp_at), ntp_at - time.time())
         if mode == "record":
             self.log.info("[%s] ffmpeg command: %s", self.name_, self.proc.command_line())
         self.log.info("[%s] ffmpeg started pid=%s mode=%s test=%s preview=%s", self.name_,
@@ -425,7 +452,9 @@ class Channel(threading.Thread):
         if self._check_speed(p, now, wd, in_grace):
             return
         mult = 3 if in_grace else 1
-        if now - p.last_progress_at > float(wd["progress_timeout_sec"]) * mult:
+        if now < self.ntp_hold_until:
+            return            # ffmpeg is waiting for the NTP start time (no frames yet, by design)
+        if now - max(p.last_progress_at, self.ntp_hold_until) > float(wd["progress_timeout_sec"]) * mult:
             return self._restart("progress timeout (no frames from ffmpeg)")
         if p.recent_errors(1.0) >= 15:
             return self._restart("ffmpeg error burst")

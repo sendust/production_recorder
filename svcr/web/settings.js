@@ -196,6 +196,18 @@ function renderGlobal() {
     methodWarnEl.textContent = bad ? `⚠ 이 서버에서 사용 불가: ${t.detail || "도구 없음"} — 저장하면 전송은 binary copy 로 진행됨` : "";
   };
   methodWarn();
+  // NTP start: ffmpeg support (checked at server start) and the system clock's NTP state
+  const ntpWarnEl = el("div", { class: "wstat", style: "display:none" });
+  function ntpWarn() {
+    const st = META.ntp_start || {};
+    if (!r.ntp_start) { ntpWarnEl.style.display = "none"; return; }
+    ntpWarnEl.style.display = "";
+    const bad = !st.supported ? "⚠ 이 서버의 ffmpeg 에 -wait_for_ntp 가 없음 → 저장해도 동기 시작 없이 바로 녹화"
+      : st.clock_synced === false ? "⚠ 시스템 시계가 NTP 동기화되지 않음 (timedatectl) → 호스트 간 시작 프레임이 어긋날 수 있음" : "";
+    ntpWarnEl.className = "wstat " + (bad ? "bad" : "ok");
+    ntpWarnEl.textContent = bad || `✓ ffmpeg -wait_for_ntp 지원 · 시스템 시계 NTP ${st.clock_synced ? "동기화됨" : "상태 알 수 없음"}`;
+  }
+  ntpWarn();
   const tmplHelp = `토큰: ${META.filename_tokens.join(" ")} — {date}/{time} 은 세그먼트마다 갱신`;
   document.getElementById("fRecording").replaceChildren(
     field("파일명 규칙", bind(r, "filename_template", "text", { onchange: renderChannels }), tmplHelp),
@@ -216,6 +228,23 @@ function renderGlobal() {
       "bmx 결과물은 partition 이 몇 개뿐이라 길이와 상관없이 바로 열림. 끝나면 원본과 길이(duration)를 비교해 검증. " +
       "TS / MOV / MP4 채널은 이 방식에서 전송 불가.\n\n변경하면 다음 파일부터 적용 (진행 중인 전송은 원래 방식으로 끝까지)."),
     field("정지 대기 (초)", bind(r, "graceful_stop_sec", "number"), "녹화 정지 시 파일 마무리 대기 시간"),
+    field("NTP 동기 녹화 시작", el("div", { style: "display:grid;gap:4px" },
+      el("label", { class: "chk" }, bind(r, "ntp_start", "bool", { onchange: ntpWarn }), "REC 시 정해진 NTP 시각의 프레임부터 녹화 (ffmpeg -wait_for_ntp)"),
+      ntpWarnEl),
+      "켜면 REC 명령을 받은 순간 '지금 + 시작 여유' 를 '시각 단위' 로 올림한 시각(예: 12:00:03.000)을 정하고, " +
+      "ffmpeg 가 시스템 시계(NTP)가 그 시각에 이를 때까지 영상·소리를 버리다가 그 시각에 가장 가까운 프레임부터 녹화합니다 " +
+      "(프레임 시각은 DeckLink 하드웨어 시계로 계산 → 콜백 지연과 무관).\n\n" +
+      "한 번의 명령(REC, REC ALL, Gang, 예약)으로 시작하는 모든 채널이 같은 시각을 쓰므로, 시계가 NTP/PTP 로 맞춰져 있고 " +
+      "입력이 genlock 되어 있으면 여러 채널·여러 호스트가 같은 입력 프레임에서 시작합니다. Gang 은 Gang 호스트가 정한 시각을 " +
+      "모든 호스트에 보냅니다 (각 호스트에서도 이 옵션이 켜져 있어야 함).\n\n" +
+      "타임코드와 녹화 경과 시간도 그 시각 기준입니다. 워치독 재시작 / 세그먼트 전환에는 적용하지 않음 (바로 시작). " +
+      "TEST 신호에는 적용되지 않음. 패치된 ffmpeg (-wait_for_ntp) 가 필요하며, 없으면 바로 녹화."),
+    field("NTP 시작 여유 (초)", bind(r, "ntp_lead_sec", "number", { step: "0.5" }),
+      "REC 명령부터 시작 시각까지 최소 간격 (0.5 ~ 10, 기본 2). ffmpeg 시작·DeckLink 열기·신호 lock 시간보다 길어야 합니다. " +
+      "REC ALL 이 '순차(delayed)' 모드이면 채널 간 지연 × (채널 수-1) 이 자동으로 더해집니다."),
+    field("NTP 시각 단위 (초)", bind(r, "ntp_align_sec", "number", { step: "0.5" }),
+      "시작 시각을 이 단위로 올림 (0 ~ 60, 기본 1 → 정각 초에 시작, 0 = 올림 없음). 여러 호스트에 따로 REC 를 보내도 " +
+      "몇 ms 차이로 같은 시각을 고르게 합니다. 단위가 클수록 기다리는 시간이 길어짐 (최대 여유 + 단위)."),
     field("파일 탐색기 복사 속도 제한 (Mbps)", bind(CFG.files = CFG.files || { favorites: [] }, "copy_limit_mbps", "number", { step: "10" }),
       "파일 탐색기에서 위 창 → 아래 창(즐겨찾기)으로 복사할 때의 최대 속도. 녹화 중인 디스크를 읽는 복사가 " +
       "녹화를 방해하지 않도록 제한할 때 사용. 0 = 제한 없음 (기본). 복사는 한 번에 하나씩 차례로 진행."));

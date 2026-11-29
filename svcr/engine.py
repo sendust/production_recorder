@@ -21,6 +21,7 @@ import threading
 import time
 from typing import Dict, Iterable, List, Optional, Union
 
+from . import ntpstart
 from . import transfer as transfer_mod
 from .buildinfo import BUILD
 from .transfer.bmx import BmxTranswrapTransfer
@@ -52,21 +53,36 @@ STAGGERED = ("rec_start", "rec_stop", "rec_toggle", "monitor_on", "monitor_off",
 DECKLINK_WAIT_FOR_SIGNAL = 2.0
 
 
-def probe_decklink_wait_for_signal(ffmpeg: str) -> bool:
+def _decklink_help(ffmpeg: str) -> str:
+    try:
+        return subprocess.run([ffmpeg, "-hide_banner", "-h", "demuxer=decklink"],
+                              capture_output=True, text=True, timeout=20).stdout
+    except Exception:
+        return ""
+
+
+def probe_decklink_wait_for_ntp(ffmpeg: str, help_text: Optional[str] = None) -> bool:
+    """Does this ffmpeg's DeckLink input have the local `wait_for_ntp` option (NTP start)?"""
+    ok = "wait_for_ntp" in (help_text if help_text is not None else _decklink_help(ffmpeg))
+    if ok:
+        log.info("DeckLink wait_for_ntp supported: NTP-synchronised record start available")
+    else:
+        log.info("DeckLink wait_for_ntp not supported by %s - NTP-synchronised record start unavailable", ffmpeg)
+    return ok
+
+
+def probe_decklink_wait_for_signal(ffmpeg: str, help_text: Optional[str] = None) -> bool:
     """Does this ffmpeg's DeckLink input have the local `wait_for_signal` option?
     (Our patched build; stock ffmpeg would reject the option and fail to start.)"""
-    try:
-        r = subprocess.run([ffmpeg, "-hide_banner", "-h", "demuxer=decklink"],
-                           capture_output=True, text=True, timeout=20)
-        ok = "wait_for_signal" in r.stdout
-    except Exception:
-        ok = False
+    ok = "wait_for_signal" in (help_text if help_text is not None else _decklink_help(ffmpeg))
     if ok:
         log.info("DeckLink wait_for_signal supported: record starts without colour-bar frames "
                  "(waits up to %gs for input lock)", DECKLINK_WAIT_FOR_SIGNAL)
     else:
-        log.warning("DeckLink wait_for_signal NOT supported by %s - recordings start with a few "
-                    "colour-bar frames while the card locks (install the patched ffmpeg)", ffmpeg)
+        # the wait_for_signal patch was rolled back in favour of wait_for_ntp, whose wait also
+        # drops the no-signal (colour bar) frames when the lead is >= ~1.5 s
+        log.info("DeckLink wait_for_signal not in %s (colour-bar frames at start are dropped only "
+                 "by the NTP start wait)", ffmpeg)
     return ok
 
 
@@ -122,6 +138,7 @@ class Engine:
         self.ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
         self.nvenc = NvencAllocator()
         self.wait_for_signal = 0.0   # set by start() when ffmpeg supports it
+        self.ntp_supported = False   # ffmpeg has -wait_for_ntp (set by start())
         self.channels: Dict[int, Channel] = {}
         self._ch_lock = threading.RLock()
         self._poke = threading.Event()
@@ -181,7 +198,12 @@ class Engine:
         self.nvenc.cap = int(prev.get("nvenc_max_sessions", 3))
         self.nvenc.prefer = bool(prev.get("prefer_nvenc", True))
         self.nvenc.probe(self.ffmpeg)
-        self.wait_for_signal = DECKLINK_WAIT_FOR_SIGNAL if probe_decklink_wait_for_signal(self.ffmpeg) else 0.0
+        dl_help = _decklink_help(self.ffmpeg)
+        self.wait_for_signal = DECKLINK_WAIT_FOR_SIGNAL if probe_decklink_wait_for_signal(self.ffmpeg, dl_help) else 0.0
+        self.ntp_supported = probe_decklink_wait_for_ntp(self.ffmpeg, dl_help)
+        self._last_ntp = tuple(self.config.section("recording").get(k)
+                               for k in ("ntp_start", "ntp_lead_sec", "ntp_align_sec"))
+        self._warn_ntp()
         transfer_mod.probe_all(log)
         self._last_method = self.config.section("recording").get("transfer_method", "copy")
         self._warn_transfer_method()
@@ -215,6 +237,38 @@ class Engine:
         for ch in chans:
             ch.join(timeout=max(0.1, deadline - time.monotonic()))
 
+    # ------------------------------------------------------------------ NTP record start
+    def ntp_active(self) -> bool:
+        return bool(self.config.section("recording").get("ntp_start")) and self.ntp_supported
+
+    def ntp_status(self) -> dict:
+        r = self.config.section("recording")
+        enabled = bool(r.get("ntp_start"))
+        warn = ""
+        if enabled and not self.ntp_supported:
+            warn = f"ffmpeg ({self.ffmpeg}) 에 -wait_for_ntp 옵션이 없음 → 동기 시작 없이 바로 녹화"
+        elif enabled and ntpstart.clock_synced() is False:
+            warn = "시스템 시계가 NTP 동기화되지 않음 (timedatectl) → 호스트 간 시작 프레임이 어긋날 수 있음"
+        return {"enabled": enabled, "supported": self.ntp_supported, "active": enabled and self.ntp_supported,
+                "lead_sec": r.get("ntp_lead_sec"), "align_sec": r.get("ntp_align_sec"),
+                "clock_synced": ntpstart.clock_synced(), "warning": warn}
+
+    def _warn_ntp(self) -> None:
+        st = self.ntp_status()
+        if st["warning"]:
+            log.warning("NTP record start: %s", st["warning"])
+        elif st["active"]:
+            log.info("NTP record start ON: REC starts on the frame at now + %gs rounded up to %gs",
+                     st["lead_sec"], st["align_sec"])
+
+    def ntp_start_at(self, extra: float = 0.0) -> Optional[float]:
+        """Start time for a REC issued now (None when NTP start is off / unsupported).
+        extra: added to the lead, e.g. the stagger of a delayed batch."""
+        if not self.ntp_active():
+            return None
+        r = self.config.section("recording")
+        return ntpstart.target(time.time(), float(r["ntp_lead_sec"]) + extra, float(r["ntp_align_sec"]))
+
     def transfer_warning(self) -> str:
         """Non-empty when the configured transfer method cannot be used (tool missing)."""
         method = self.config.section("recording").get("transfer_method", "copy")
@@ -237,6 +291,12 @@ class Engine:
         if method != getattr(self, "_last_method", None):
             self._last_method = method
             self._warn_transfer_method()
+        ntp = tuple(cfg["recording"].get(k) for k in ("ntp_start", "ntp_lead_sec", "ntp_align_sec"))
+        if ntp != getattr(self, "_last_ntp", ntp):
+            self._warn_ntp()
+            if not ntp[0]:
+                log.info("NTP record start OFF")
+        self._last_ntp = ntp
         prev = cfg["preview"]
         self.nvenc.cap = int(prev.get("nvenc_max_sessions", 3))
         self.nvenc.prefer = bool(prev.get("prefer_nvenc", True))
@@ -311,6 +371,7 @@ class Engine:
                     self.config.section("recording").get("transfer_method", "copy")),
                 "transfer_warning": self.transfer_warning(),
                 "bmx": {"available": BmxTranswrapTransfer.available, "detail": BmxTranswrapTransfer.detail},
+                "ntp_start": self.ntp_status(),
                 "osc": {"enabled": self.osc.enabled, "port": self.osc.port}}
 
     def status_compact(self) -> dict:
@@ -346,10 +407,13 @@ class Engine:
         return out
 
     def command(self, ch_id: int, action: str, value=None, source: str = "api",
-                delay: float = 0.0, transfer: Optional[bool] = None, client: str = "") -> dict:
+                delay: float = 0.0, transfer: Optional[bool] = None, client: str = "",
+                start_at: Optional[float] = None) -> dict:
         """transfer: with rec_start, the transfer setting of the new recording (scheduler).
-        client: IP address of the HTTP/OSC client that sent the command (logged)."""
-        r = self._command(ch_id, action, value, source, delay, transfer)
+        client: IP address of the HTTP/OSC client that sent the command (logged).
+        start_at: NTP start time (epoch) shared by a batch / gang command; computed here for a
+        single REC when NTP start is on."""
+        r = self._command(ch_id, action, value, source, delay, transfer, start_at)
         who = f"{source}, client {client}" if client else source
         if r.get("ok"):
             log.info("ch%s %s%s (%s)", ch_id, action,
@@ -359,7 +423,7 @@ class Engine:
         return r
 
     def _command(self, ch_id: int, action: str, value, source: str, delay: float,
-                 transfer: Optional[bool]) -> dict:
+                 transfer: Optional[bool], start_at: Optional[float] = None) -> dict:
         ch = self.channel(ch_id)
         if ch is None:
             return {"id": ch_id, "ok": False, "error": "no such channel"}
@@ -380,6 +444,8 @@ class Engine:
             return {"id": ch_id, "ok": False, "error": f"unknown action '{action}'"}
         if kw.get("record") is True:
             kw["owner"] = source if source.startswith("sched:") else "manual"
+            if not ch.want["record"] and self.ntp_active():
+                kw["start_at"] = start_at if start_at else self.ntp_start_at()
             if action in ("rec_start", "rec_toggle"):
                 kw["session_tag"] = "" if value in (None, "") else str(value)
         if kw.get("record") is True and transfer is not None and not ch.want["record"]:
@@ -393,19 +459,33 @@ class Engine:
         self.poke()
         return {"id": ch_id, "ok": True, "action": action}
 
-    def batch(self, ids, action: str, value=None, source: str = "api", client: str = "") -> List[dict]:
+    def batch(self, ids, action: str, value=None, source: str = "api", client: str = "",
+              start_at: Optional[float] = None) -> List[dict]:
+        """start_at: NTP start time chosen by a gang controller (same for every host)."""
         targets = self.resolve_ids(ids)
         if action == "set_target_path":
             return [self.set_target_path(targets, value, source=source, client=client)]
         ctl = self.config.section("control")
         stagger = 0.0 if ctl.get("batch_mode", "delayed") == "synchronized" \
             else float(ctl.get("batch_stagger_ms", 300)) / 1000
+        if action in ("rec_start", "rec_toggle") and self.ntp_active():
+            # one start time for the whole batch: every channel begins on the same frame even
+            # when the ffmpeg starts are staggered (the lead covers the stagger)
+            if start_at:
+                if start_at < time.time() + stagger * (len(targets) - 1) + 0.3:
+                    log.warning("NTP start %s from %s leaves little time for %d channel(s)",
+                                ntpstart.fmt(start_at), source, len(targets))
+            else:
+                start_at = self.ntp_start_at(stagger * max(0, len(targets) - 1))
+        else:
+            start_at = None
         if action not in STAGGERED or stagger <= 0 or len(targets) < 2:
-            return [self.command(ch_id, action, value, source=source, client=client) for ch_id in targets]
+            return [self.command(ch_id, action, value, source=source, client=client, start_at=start_at)
+                    for ch_id in targets]
         # delayed: the first channel acts now, the others one by one. The command itself is
         # deferred (not just the ffmpeg start), so STOP ALL is staggered too and a channel
         # in input-monitor keeps its preview until its own turn.
-        out = [self.command(targets[0], action, value, source=source, client=client)]
+        out = [self.command(targets[0], action, value, source=source, client=client, start_at=start_at)]
         for i, ch_id in enumerate(targets[1:], start=1):
             ch = self.channel(ch_id)
             if ch is None:
@@ -415,7 +495,7 @@ class Engine:
                 out.append({"id": ch_id, "ok": False, "error": "transfer is disabled for this codec"})
                 continue
             t = threading.Timer(i * stagger, self.command, args=(ch_id, action, value),
-                                kwargs={"source": source, "client": client})
+                                kwargs={"source": source, "client": client, "start_at": start_at})
             t.daemon = True
             t.start()
             out.append({"id": ch_id, "ok": True, "action": action, "delay": round(i * stagger, 3)})

@@ -586,11 +586,15 @@ async function boot() {
     pills.innerHTML = "";
     pills.append(el("span", { class: "pill " + (ok ? "ok" : "bad") }, ok ? "서버 연결" : "서버 끊김"));
     if (S.info) {
-      pills.append(el("span", { class: "pill " + (S.info.mediamtx.reachable ? "ok" : "bad") }, "MediaMTX"),
+      pills.append(...[el("span", { class: "pill " + (S.info.mediamtx.reachable ? "ok" : "bad") }, "MediaMTX"),
         el("span", { class: "pill " + (S.info.nvenc.available ? "ok" : "warn") }, S.info.nvenc.available ? "NVENC" : "x264"),
+        S.info.ntp_start && S.info.ntp_start.enabled ? el("span", {
+          class: "pill " + (S.info.ntp_start.warning ? "warn" : "ok"),
+          title: S.info.ntp_start.warning || `REC 시 지금 + ${S.info.ntp_start.lead_sec}s 를 ${S.info.ntp_start.align_sec}s 단위로 올린 NTP 시각의 프레임부터 녹화` },
+          `NTP 시작${S.info.ntp_start.warning ? " ⚠" : ""}`) : null,
         el("span", { class: "pill" + (S.info.transfer_warning ? " bad" : ""), title: S.info.transfer_warning || "" },
           `전송: ${{ copy: "binary copy", bmx: "bmx" }[S.info.transfer_method] || S.info.transfer_method}`
-          + (S.info.transfer_warning ? ` ⚠ → ${{ copy: "binary copy" }[S.info.transfer_effective] || S.info.transfer_effective}` : "")));
+          + (S.info.transfer_warning ? ` ⚠ → ${{ copy: "binary copy" }[S.info.transfer_effective] || S.info.transfer_effective}` : ""))].filter(Boolean));
     }
   });
   try { SCHEDULES = await api("GET", "/api/v1/schedules"); renderSchedules(); } catch { /* ignore */ }

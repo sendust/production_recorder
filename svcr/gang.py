@@ -15,6 +15,8 @@ import urllib.request
 from collections import defaultdict
 from typing import Dict, List
 
+from . import ntpstart
+
 log = logging.getLogger("svcr.gang")
 
 
@@ -121,14 +123,24 @@ class GangController:
                 groups[t["host"]].append(int(t["channel"]))
         results: List[dict] = []
         lock = threading.Lock()
+        # NTP start: one start time for every host, so all channels begin on the same frame
+        # (each host uses it when its own NTP start is on). The lead also covers the hosts'
+        # own batch stagger.
+        start_at = None
+        if action in ("rec_start", "rec_toggle") and groups:
+            ctl = self.engine.config.section("control")
+            stagger = 0.0 if ctl.get("batch_mode", "delayed") == "synchronized" \
+                else float(ctl.get("batch_stagger_ms", 300)) / 1000
+            start_at = self.engine.ntp_start_at(stagger * (max(len(v) for v in groups.values()) - 1))
 
         def send(hid: str, ids: List[int]):
             h = hosts[hid]
             try:
-                r = http_json("POST", f"{h['url']}/api/v1/batch",
-                              {"channels": ids, "action": action, "value": value,
-                               "source": f"gang:{self.engine.host_name}"
-                                         + (f"/{client}" if client else "")}, timeout=5.0)
+                body = {"channels": ids, "action": action, "value": value,
+                        "source": f"gang:{self.engine.host_name}" + (f"/{client}" if client else "")}
+                if start_at:
+                    body["start_at"] = start_at
+                r = http_json("POST", f"{h['url']}/api/v1/batch", body, timeout=5.0)
                 res = {"host": hid, "ok": True, "result": r}
             except urllib.error.HTTPError as e:
                 res = {"host": hid, "ok": False, "error": f"HTTP {e.code}: {e.read()[:200].decode(errors='replace')}"}
@@ -142,8 +154,8 @@ class GangController:
             t.start()
         for t in threads:
             t.join(timeout=8)
-        log.info("gang %s -> %s (client %s)", action, {hid: ids for hid, ids in groups.items()},
-                 client or "?")
+        log.info("gang %s -> %s (client %s)%s", action, {hid: ids for hid, ids in groups.items()},
+                 client or "?", f" NTP start {ntpstart.fmt(start_at)}" if start_at else "")
         return results
 
     def browse(self, host_id: str, path: str, check_write: bool = False) -> dict:

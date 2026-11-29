@@ -45,6 +45,11 @@ DEFAULTS: Dict[str, Any] = {
         # transfer switched on while a recording is already running has to catch up the
         # recorded part: cap that copy so it does not starve the recording disk
         "transfer_limit_mbps": 300,
+        # NTP-synchronised record start (patched ffmpeg -wait_for_ntp): REC picks a start time
+        # lead seconds ahead, rounded up to a multiple of align seconds
+        "ntp_start": False,
+        "ntp_lead_sec": 2.0,
+        "ntp_align_sec": 1.0,
     },
     "watchdog": {
         "progress_timeout_sec": 8,
@@ -180,6 +185,21 @@ def normalize(raw: dict) -> dict:
             raise ValueError
     except (TypeError, ValueError):
         errors.append("recording.transfer_limit_mbps must be >= 0 (0 = unlimited)")
+
+    r = cfg["recording"]
+    r["ntp_start"] = bool(r.get("ntp_start"))
+    try:
+        r["ntp_lead_sec"] = float(r.get("ntp_lead_sec"))
+        if not 0.5 <= r["ntp_lead_sec"] <= 10:
+            raise ValueError
+    except (TypeError, ValueError):
+        errors.append("recording.ntp_lead_sec must be between 0.5 and 10 seconds")
+    try:
+        r["ntp_align_sec"] = float(r.get("ntp_align_sec"))
+        if not 0 <= r["ntp_align_sec"] <= 60:
+            raise ValueError
+    except (TypeError, ValueError):
+        errors.append("recording.ntp_align_sec must be between 0 and 60 seconds (0 = no rounding)")
 
     try:
         cfg["files"]["copy_limit_mbps"] = float(cfg["files"].get("copy_limit_mbps") or 0)

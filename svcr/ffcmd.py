@@ -73,7 +73,8 @@ def dropframe_timecode(now: Optional[datetime] = None) -> str:
     return f"{now.hour:02d}:{now.minute:02d}:{now.second:02d};{ff:02d}"
 
 
-def input_args(ch: dict, test: bool, wait_for_signal: float = 0.0) -> List[str]:
+def input_args(ch: dict, test: bool, wait_for_signal: float = 0.0, wait_for_ntp: str = "",
+               ntp_timeout: float = 0.0) -> List[str]:
     if test:
         return ["-re", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=60000/1001",
                 "-re", "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000:beep_factor=4"]
@@ -84,6 +85,9 @@ def input_args(ch: dict, test: bool, wait_for_signal: float = 0.0) -> List[str]:
              "-audio_depth", depth]
             # patched ffmpeg only: drop the card's "no input" frames (colour bars) at start
             + (["-wait_for_signal", f"{wait_for_signal:g}"] if wait_for_signal > 0 else [])
+            # patched ffmpeg only: start on the frame at this NTP time of day (ntpstart.py)
+            + (["-wait_for_ntp", wait_for_ntp, "-wait_for_ntp_timeout", f"{ntp_timeout:g}"]
+               if wait_for_ntp else [])
             + shlex.split(ch.get("input_extra") or "")
             + ["-i", ch["device"]])
 
@@ -100,7 +104,8 @@ def build_command(ch: dict, *, record: bool, test: bool, profile: Optional[Codec
                   output_path: str = "", segmented: bool = False, segment_sec: float = 3600,
                   preview: Optional[PreviewPlan] = None, timecode: str = "",
                   ffmpeg: str = "ffmpeg", fragmented: bool = False,
-                  wait_for_signal: float = 0.0) -> List[str]:
+                  wait_for_signal: float = 0.0, wait_for_ntp: str = "",
+                  ntp_timeout: float = 0.0) -> List[str]:
     if not record and preview is None:
         raise ValueError("nothing to do: neither record nor preview")
     vin = "[0:v]"
@@ -156,7 +161,7 @@ def build_command(ch: dict, *, record: bool, test: bool, profile: Optional[Codec
 
     cmd = [ffmpeg, "-hide_banner", "-y", "-loglevel", "level+info",
            "-nostats", "-stats_period", "0.5", "-progress", "pipe:1"]
-    cmd += input_args(ch, test, wait_for_signal)
+    cmd += input_args(ch, test, wait_for_signal, wait_for_ntp, ntp_timeout)
     cmd += ["-filter_complex", ";".join(graph)]
 
     if record and profile:

@@ -38,6 +38,7 @@ class BatchBody(BaseModel):
     action: str
     value: Any = None
     source: Optional[str] = None
+    start_at: Optional[float] = None    # NTP start time (epoch s) chosen by a gang controller
 
 
 class GangCommand(BaseModel):
@@ -163,7 +164,8 @@ def create_app(engine) -> FastAPI:
     def batch(body: BatchBody, request: Request):
         _check_action(body.action)
         return {"results": engine.batch(body.channels, body.action, body.value,
-                                        source=body.source or "http", client=_client(request))}
+                                        source=body.source or "http", client=_client(request),
+                                        start_at=body.start_at)}
 
     # ------------------------------------------------------------------ config
     @app.get("/api/v1/config", tags=["config"])
@@ -181,6 +183,7 @@ def create_app(engine) -> FastAPI:
     def meta():
         return {"codecs": codec_catalog(), "prores_profiles": list(PRORES_PROFILES),
                 "transfer_methods": transfer_mod.available_methods(), "actions": ALL_ACTIONS,
+                "ntp_start": engine.ntp_status(),
                 "filename_tokens": ["{prefix}", "{tag}", "{name}", "{id}", "{host}", "{codec}", "{date}", "{time}"]}
 
     @app.get("/api/v1/devices/decklink", tags=["config"])
