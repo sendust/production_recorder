@@ -284,6 +284,15 @@ class Channel(threading.Thread):
             elif mode == "monitor" and self._preview_wanted():
                 self._schedule_retry("preview server (MediaMTX) unreachable", count=False)
                 return
+            # NTP-synchronised start: only the first ffmpeg of a REC (not watchdog restarts),
+            # only from a DeckLink input, and only while the start time is still ahead
+            ntp_at, self.ntp_start_at = (self.ntp_start_at if mode == "record" else None), None
+            if ntp_at and (test or time.time() > ntp_at - 0.05):
+                if not test:
+                    self.log.warning("[%s] NTP start %s already passed - starting at once",
+                                     self.name_, ntpstart.fmt(ntp_at))
+                ntp_at = None
+            tc_time = datetime.fromtimestamp(ntp_at) if ntp_at else None
             profile = out = None
             segmented = False
             if mode == "record":
@@ -295,7 +304,11 @@ class Channel(threading.Thread):
                     return
                 segmented = bool(cfg["segment_enabled"])
                 base = render_basename(rec_cfg["filename_template"], cfg, self.session_tag or self.want["tag"],
-                                       self.ctx.host_name, cfg["codec"], segmented)
+                                       self.ctx.host_name, cfg["codec"], segmented,
+                                       # name the file after the first frame (NTP start time),
+                                       # not after the ffmpeg launch 1-2 s earlier; segmented
+                                       # names are strftime'd by ffmpeg at file open (= start)
+                                       now=tc_time)
                 out = os.path.join(cfg["rec_path"], f"{base}.{profile.ext}")
                 if not segmented:
                     n = 1
@@ -304,15 +317,6 @@ class Channel(threading.Thread):
                         n += 1
             if mode == "monitor" and preview is None:
                 raise RuntimeError("monitor mode needs preview enabled")
-            # NTP-synchronised start: only the first ffmpeg of a REC (not watchdog restarts),
-            # only from a DeckLink input, and only while the start time is still ahead
-            ntp_at, self.ntp_start_at = (self.ntp_start_at if mode == "record" else None), None
-            if ntp_at and (test or time.time() > ntp_at - 0.05):
-                if not test:
-                    self.log.warning("[%s] NTP start %s already passed - starting at once",
-                                     self.name_, ntpstart.fmt(ntp_at))
-                ntp_at = None
-            tc_time = datetime.fromtimestamp(ntp_at) if ntp_at else None
             cmd = build_command(cfg, record=(mode == "record"), test=test, profile=profile,
                                 output_path=out or "", segmented=segmented,
                                 segment_sec=float(cfg["segment_minutes"]) * 60, preview=preview,

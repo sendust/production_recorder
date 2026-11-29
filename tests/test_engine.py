@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import time
+from datetime import datetime
 
 import pytest
 
@@ -740,6 +741,7 @@ def test_ntp_start_shared_by_batch(engine, caplog):
     eng, rec, _ = engine
     eng.config.update(lambda c: (c["recording"].update(ntp_start=True, ntp_lead_sec=2.0, ntp_align_sec=1.0,
                                                        ntp_timeout_sec=4.0),
+                                 c["channels"][0].update(segment_enabled=False),
                                  c["channels"][1].update(rec_path=c["channels"][0]["rec_path"] + "2"),
                                  c["control"].update(batch_mode="synchronized")))
     eng.ntp_supported = False
@@ -777,4 +779,6 @@ def test_ntp_start_shared_by_batch(engine, caplog):
         eng.batch([1], "rec_start", start_at=at)
         assert wait_for(lambda: "-wait_for_ntp" in caplog.text, 15)
     assert f"-wait_for_ntp {ntpstart.fmt(at)}" in caplog.text
+    # an unsegmented file is named after the start time, not after the ffmpeg launch
+    assert datetime.fromtimestamp(at).strftime("_%Y%m%d_%H%M%S.") in caplog.text
     eng.batch("all", "rec_stop")
