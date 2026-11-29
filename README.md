@@ -88,7 +88,9 @@ NTP 시작 대기가 신호 lock 전의 컬러바 프레임도 함께 버립니�
   시스템 시계가 NTP 동기화되지 않았으면(timedatectl) 설정 화면과 메인 화면 "NTP 시작 ⚠" 표시로 경고합니다.
 - 프레임 단위로 맞추려면 입력이 genlock 되어 있고 호스트 시계가 LAN NTP(chrony) 또는 PTP 로 1 ms 이내로 맞아야 합니다.
 
-MediaMTX API 를 쓸 수 없으면 `GET /api/v1/mediamtx/yaml` 결과를 mediamtx.yml 의 `paths:` 에 넣으면 됩니다.
+MediaMTX 경로(`svcr_<채널>_v/a12/a34/a56/a78`)는 API 로 **ffmpeg 이 돌고 있는 채널만** 등록하고, 채널이 멈추면 지웁니다
+(멈춘 채널의 UDP 소스가 10초마다 `read udp …: i/o timeout` 을 찍지 않도록). 연결 확인도 API 호출로 합니다.
+MediaMTX API 를 쓸 수 없으면 `GET /api/v1/mediamtx/yaml` 결과(모든 채널)를 mediamtx.yml 의 `paths:` 에 넣으면 됩니다.
 
 서비스 등록: `deploy/svcr2.service` (설치 방법은 파일 머리말). 기존 `svcr2026.service` 와 `Conflicts=` 로 묶여 있어 동시에 실행되지 않음.
 

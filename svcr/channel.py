@@ -392,7 +392,10 @@ class Channel(threading.Thread):
     def _after_proc_end(self) -> None:
         self._close_current_file()
         self._release_nvenc()
+        had_preview = self.preview is not None
         self.proc, self.mode, self.preview = None, None, None
+        if had_preview:
+            self.ctx.mtx.kick()     # drop the idle preview paths now (MediaMTX logs timeouts)
 
     def _release_nvenc(self) -> None:
         if self.nvenc_held:

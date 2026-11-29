@@ -199,3 +199,72 @@ def test_ntp_start_target_and_args():
     assert normalize({"channels": []})["recording"]["ntp_timeout_sec"] == 3.0
     with pytest.raises(ConfigError, match="ntp_timeout_sec"):
         normalize({"channels": [], "recording": {"ntp_timeout_sec": 0}})
+
+
+def test_mediamtx_paths_only_for_running_channels():
+    """Preview paths exist only while the channel's ffmpeg runs (an idle udp source makes
+    MediaMTX log "i/o timeout" every 10 s), and reachability uses the API, not an RTSP
+    connect (which MediaMTX logs as "conn opened / closed: EOF")."""
+    import json
+    import threading
+    import types
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from svcr import mediamtx
+
+    paths, calls = {"other": "publisher"}, []
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _reply(self, obj=None, code=200):
+            body = json.dumps(obj or {}).encode()
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            calls.append(("GET", self.path))
+            if self.path.startswith("/v3/config/paths/list"):
+                return self._reply({"pageCount": 1, "items": [{"name": k, "source": v} for k, v in paths.items()]})
+            self._reply({})
+
+        def do_POST(self):
+            n = self.path.rsplit("/", 1)[1]
+            paths[n] = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["source"]
+            calls.append(("POST", n))
+            self._reply()
+
+        def do_DELETE(self):
+            n = self.path.rsplit("/", 1)[1]
+            calls.append(("DELETE", n))
+            self._reply(code=200 if paths.pop(n, None) else 404)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        cfg = normalize({"mediamtx": {"api_url": f"http://127.0.0.1:{srv.server_port}",
+                                      "rtsp_url": "rtsp://127.0.0.1:1"},   # RTSP port closed
+                         "channels": [{"id": 1, "preview_port": 25000}, {"id": 2, "preview_port": 25010}]})
+        ch1 = types.SimpleNamespace(id=1, proc=None, preview=None)
+        ch2 = types.SimpleNamespace(id=2, proc=None, preview=None)
+        eng = types.SimpleNamespace(config=types.SimpleNamespace(get=lambda: cfg), channels={1: ch1, 2: ch2})
+        sync = mediamtx.MediaMTXSync(eng)
+        sync._tick()
+        assert sync.reachable and sync.api_ok                  # via the API although RTSP is closed
+        assert set(paths) == {"other"}                         # idle channels: no paths
+        sync.reset_channel(1)                                  # ffmpeg about to start
+        assert set(paths) == {"other"} | {f"svcr_1_{s}" for s in mediamtx.STREAMS}
+        sync._tick()                                           # starting (grace): kept
+        assert "svcr_1_v" in paths
+        ch1.proc, ch1.preview = object(), object()
+        sync._launched.clear()
+        sync._tick()                                           # running: kept
+        assert "svcr_1_v" in paths and "svcr_2_v" not in paths
+        ch1.proc = ch1.preview = None                          # stopped
+        sync._tick()
+        assert set(paths) == {"other"}                         # removed, foreign path untouched
+        assert all(m in ("GET", "POST", "DELETE") for m, _ in calls)
+    finally:
+        srv.shutdown()
