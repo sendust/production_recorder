@@ -202,7 +202,7 @@ class Engine:
         self.wait_for_signal = DECKLINK_WAIT_FOR_SIGNAL if probe_decklink_wait_for_signal(self.ffmpeg, dl_help) else 0.0
         self.ntp_supported = probe_decklink_wait_for_ntp(self.ffmpeg, dl_help)
         self._last_ntp = tuple(self.config.section("recording").get(k)
-                               for k in ("ntp_start", "ntp_lead_sec", "ntp_align_sec"))
+                               for k in ("ntp_start", "ntp_lead_sec", "ntp_align_sec", "ntp_timeout_sec"))
         self._warn_ntp()
         transfer_mod.probe_all(log)
         self._last_method = self.config.section("recording").get("transfer_method", "copy")
@@ -251,6 +251,7 @@ class Engine:
             warn = "시스템 시계가 NTP 동기화되지 않음 (timedatectl) → 호스트 간 시작 프레임이 어긋날 수 있음"
         return {"enabled": enabled, "supported": self.ntp_supported, "active": enabled and self.ntp_supported,
                 "lead_sec": r.get("ntp_lead_sec"), "align_sec": r.get("ntp_align_sec"),
+                "timeout_sec": r.get("ntp_timeout_sec"),
                 "clock_synced": ntpstart.clock_synced(), "warning": warn}
 
     def _warn_ntp(self) -> None:
@@ -291,7 +292,7 @@ class Engine:
         if method != getattr(self, "_last_method", None):
             self._last_method = method
             self._warn_transfer_method()
-        ntp = tuple(cfg["recording"].get(k) for k in ("ntp_start", "ntp_lead_sec", "ntp_align_sec"))
+        ntp = tuple(cfg["recording"].get(k) for k in ("ntp_start", "ntp_lead_sec", "ntp_align_sec", "ntp_timeout_sec"))
         if ntp != getattr(self, "_last_ntp", ntp):
             self._warn_ntp()
             if not ntp[0]:

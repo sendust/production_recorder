@@ -196,3 +196,6 @@ def test_ntp_start_target_and_args():
     assert normalize({"channels": [], "recording": {"ntp_start": True}})["recording"]["ntp_lead_sec"] == 2.0
     with pytest.raises(ConfigError, match="ntp_lead_sec"):
         normalize({"channels": [], "recording": {"ntp_lead_sec": 0.1}})
+    assert normalize({"channels": []})["recording"]["ntp_timeout_sec"] == 3.0
+    with pytest.raises(ConfigError, match="ntp_timeout_sec"):
+        normalize({"channels": [], "recording": {"ntp_timeout_sec": 0}})

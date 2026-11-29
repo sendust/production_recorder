@@ -50,6 +50,10 @@ DEFAULTS: Dict[str, Any] = {
         "ntp_start": False,
         "ntp_lead_sec": 2.0,
         "ntp_align_sec": 1.0,
+        # extra time ffmpeg may wait after the start time before capturing anyway (no frame
+        # reached the start time: no signal, card not locked, clock jump); svcr passes
+        # -wait_for_ntp_timeout = (start time - now) + this
+        "ntp_timeout_sec": 3.0,
     },
     "watchdog": {
         "progress_timeout_sec": 8,
@@ -200,6 +204,12 @@ def normalize(raw: dict) -> dict:
             raise ValueError
     except (TypeError, ValueError):
         errors.append("recording.ntp_align_sec must be between 0 and 60 seconds (0 = no rounding)")
+    try:
+        r["ntp_timeout_sec"] = float(r.get("ntp_timeout_sec"))
+        if not 0.5 <= r["ntp_timeout_sec"] <= 20:
+            raise ValueError
+    except (TypeError, ValueError):
+        errors.append("recording.ntp_timeout_sec must be between 0.5 and 20 seconds")
 
     try:
         cfg["files"]["copy_limit_mbps"] = float(cfg["files"].get("copy_limit_mbps") or 0)

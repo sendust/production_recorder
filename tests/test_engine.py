@@ -738,7 +738,8 @@ def test_ntp_start_shared_by_batch(engine, caplog):
     import re
     from svcr import ntpstart
     eng, rec, _ = engine
-    eng.config.update(lambda c: (c["recording"].update(ntp_start=True, ntp_lead_sec=2.0, ntp_align_sec=1.0),
+    eng.config.update(lambda c: (c["recording"].update(ntp_start=True, ntp_lead_sec=2.0, ntp_align_sec=1.0,
+                                                       ntp_timeout_sec=4.0),
                                  c["channels"][1].update(rec_path=c["channels"][0]["rec_path"] + "2"),
                                  c["control"].update(batch_mode="synchronized")))
     eng.ntp_supported = False
@@ -758,7 +759,10 @@ def test_ntp_start_shared_by_batch(engine, caplog):
     assert len(targets) == 1, targets                              # one start time for the batch
     want = ntpstart.fmt(ntpstart.target(t0, 2.0, 1.0))
     assert targets == {want} or targets == {ntpstart.fmt(ntpstart.target(t0, 2.0, 1.0) + 1)}
-    assert eng.info()["ntp_start"]["active"] is True
+    assert eng.info()["ntp_start"]["active"] is True and eng.info()["ntp_start"]["timeout_sec"] == 4.0
+    # -wait_for_ntp_timeout = wait until the start time (2..3 s here) + the 4 s setting
+    tos = [float(x) for x in re.findall(r"-wait_for_ntp_timeout (\S+)", caplog.text)]
+    assert tos and all(5.5 < x <= 7.1 for x in tos), tos
     # the fake DeckLink devices fail -> watchdog/retry restarts must start at once (no wait)
     caplog.clear()
     with caplog.at_level(logging.INFO, logger="svcr"):

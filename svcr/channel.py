@@ -320,8 +320,10 @@ class Channel(threading.Thread):
                                 fragmented=bool(cfg.get("fragmented")),
                                 wait_for_signal=getattr(self.ctx, "wait_for_signal", 0.0),
                                 wait_for_ntp=ntpstart.fmt(ntp_at) if ntp_at else "",
-                                # counted from opening the input: the wait plus margin
-                                ntp_timeout=(ntp_at - time.time() + 3.0) if ntp_at else 0.0)
+                                # ffmpeg counts it from opening the input: the wait to the start
+                                # time plus the configured margin after it (never fires early)
+                                ntp_timeout=(ntp_at - time.time()
+                                             + float(rec_cfg.get("ntp_timeout_sec", 3.0))) if ntp_at else 0.0)
         except Exception as e:
             self._release_nvenc()
             self._schedule_retry(f"cannot start: {e}")
