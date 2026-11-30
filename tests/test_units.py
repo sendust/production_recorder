@@ -268,3 +268,100 @@ def test_mediamtx_paths_only_for_running_channels():
         assert all(m in ("GET", "POST", "DELETE") for m, _ in calls)
     finally:
         srv.shutdown()
+
+
+def test_timesync_parsers_grades_and_settings(tmp_path):
+    import socket
+    import struct
+    import threading
+    import time as _t
+    from svcr import timesync as ts
+
+    tr = ts.parse_tracking("1B609EFC,27.96.158.252,4,1795996247.8,-0.000035635,-0.000010081,"
+                           "0.000606354,-8.037,0.001,0.327,0.009069270,0.002454940,519.5,Normal\n")
+    src = ts.parse_sources("^,*,27.96.158.252,3,9,377,378,-0.000343521,-0.000353602,0.006304690\n"
+                           "^,?,10.0.0.9,0,6,0,-,0,0,0\n")
+    st = ts.parse_sourcestats("27.96.158.252,10,7,6701,0.001,0.308,0.000000212,0.000352135\n")
+    assert src[0]["reach_ok"] == 8 and src[1]["reach"] == 0
+    s = ts.summarize(tr, src, st, True, now=1795996250.0)
+    assert s["grade"] == "good" and s["synced"] and 0.9 < s["precision_ms"] < 1.1
+    assert abs(s["root_dist_ms"] - 6.99) < 0.01
+    assert ts.source_quality(src[0], st[src[0]["name"]])["grade"] == "good"
+    assert ts.source_quality(src[1], None)["grade"] == "unsync"
+    # not synchronised / local reference / chrony down
+    assert ts.summarize({**tr, "leap": "Not synchronised"}, src, st, True)["grade"] == "unsync"
+    assert ts.summarize({**tr, "ref_id": "7F7F0101", "ref_name": "LOCAL"}, [], {}, True)["grade"] == "local"
+    assert ts.summarize(None, [], {}, False)["grade"] == "unknown"
+    assert [ts.grade_of(v) for v in (0.3, 1.5, 5, 20)] == ["excellent", "good", "fair", "poor"]
+
+    # validation refuses config injection and bad networks
+    for bad in ({"sources": [{"host": "1.2.3.4\nallow all"}]},
+                {"sources": [{"host": "a", "minpoll": 8, "maxpoll": 4}]},
+                {"server": {"enabled": True, "allow": ["10.0.0.0/33"]}},
+                {"server": {"enabled": True, "allow": []}}):
+        with pytest.raises(ValueError):
+            ts.validate(bad)
+
+    # chrony files: sources + server role written, other sources switched off and back on
+    etc = tmp_path / "chrony"
+    (etc / "sources.d").mkdir(parents=True)
+    (etc / "conf.d").mkdir()
+    (etc / "sources.d" / "kriss.sources").write_text("server time.kriss.re.kr iburst\n")
+    conf = etc / "chrony.conf"
+    conf.write_text(f"pool 2.ubuntu.pool.ntp.org iburst\nsourcedir /run/chrony-dhcp\n"
+                    f"sourcedir {etc}/sources.d\nconfdir {etc}/conf.d\n")
+    calls = []
+
+    def run(args, timeout=5):
+        calls.append(args)
+        return __import__("subprocess").CompletedProcess(args, 0, "", "")
+
+    t = ts.TimeSync(conf=str(conf), run=run)
+    t.can_write = lambda: True
+    want = {"sources": [{"host": "10.10.108.103", "iburst": True, "prefer": True, "minpoll": 4, "maxpoll": 6}],
+            "exclusive": True,
+            "server": {"enabled": True, "allow": ["10.10.108.0/24"], "local": True, "local_stratum": 8, "orphan": True}}
+    r = t.apply(want)
+    assert r["changed"] and r["restarted"] and ["systemctl", "restart", "chrony"] in calls
+    assert (etc / "sources.d" / "svcr.sources").read_text().endswith(
+        "server 10.10.108.103 iburst prefer minpoll 4 maxpoll 6\n")
+    assert (etc / "conf.d" / "svcr-server.conf").read_text().endswith(
+        "allow 10.10.108.0/24\nlocal stratum 8 orphan\n")
+    assert not (etc / "sources.d" / "kriss.sources").exists()
+    got = t.settings()
+    assert got["sources"] == want["sources"] and got["exclusive"] and got["server"] == want["server"]
+    others = t.other_sources()
+    assert {o["line"] for o in others} == {"pool 2.ubuntu.pool.ntp.org iburst", "server time.kriss.re.kr iburst"}
+    assert [o["disabled"] for o in others if "kriss" in o["line"]] == [True]
+    # same settings again: nothing to do
+    calls.clear()
+    assert not t.apply(want)["changed"] and calls == []
+    # back: no exclusive, no server role -> files restored/removed, sources reloaded (no restart)
+    r = t.apply({**want, "exclusive": False, "server": {"enabled": False, "local": False}})
+    assert r["restarted"] and (etc / "sources.d" / "kriss.sources").exists()
+    assert not (etc / "conf.d" / "svcr-server.conf").exists()
+    calls.clear()
+    r = t.apply({"sources": [], "exclusive": False, "server": {}})
+    assert not r["restarted"] and ["chronyc", "reload", "sources"] in calls
+    assert not (etc / "sources.d" / "svcr.sources").exists()
+    t.can_write = lambda: False
+    with pytest.raises(PermissionError):
+        t.apply(want)
+
+    # SNTP probe against a tiny fake NTP server
+    srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    srv.bind(("127.0.0.1", 0))
+
+    def serve():
+        data, addr = srv.recvfrom(512)
+        now = _t.time() + ts.NTP_EPOCH
+        stamp = struct.pack("!II", int(now), int((now % 1) * 2 ** 32))
+        reply = bytes([0x24, 2, 6, 0xEC]) + struct.pack("!iI", 65, 131) + bytes([10, 0, 0, 1]) \
+            + stamp + data[40:48] + stamp + stamp
+        srv.sendto(reply, addr)
+
+    th = threading.Thread(target=serve, daemon=True)
+    th.start()
+    p = ts.sntp_probe("127.0.0.1", port=srv.getsockname()[1])
+    srv.close()
+    assert p["ok"] and p["stratum"] == 2 and p["ref"] == "10.0.0.1" and abs(p["offset_ms"]) < 50

@@ -7,6 +7,7 @@ Threads at runtime
   mediamtx-sync     preview path registration / reachability
   scheduler         timed recordings
   gang-<host>       one poller per remote host
+  timesync          chrony status / clock quality (chronyc every 5 s)
   osc               UDP control server
 HTTP requests are served by uvicorn's thread pool and only enqueue commands.
 """
@@ -150,6 +151,8 @@ class Engine:
         from .scheduler import Scheduler
         from .gang import GangController
         from .osc import OscServer
+        from .timesync import TimeSync
+        self.timesync = TimeSync(self)
         self.sysinfo = SysMonitor(self)
         self.scheduler = Scheduler(self, os.path.join(base_dir, "schedule.json"))
         self.gang = GangController(self)
@@ -214,6 +217,7 @@ class Engine:
             time.sleep(0.1)
         self._sync_channels(self.config.get())
         threading.Thread(target=self._supervise, name="supervisor", daemon=True).start()
+        self.timesync.start()
         self.sysinfo.start()
         self.scheduler.start()
         self.gang.start()
@@ -223,7 +227,7 @@ class Engine:
     def shutdown(self) -> None:
         log.info("engine shutting down (stopping ffmpeg processes gracefully)")
         self._stop.set()
-        for svc in (self.osc, self.scheduler, self.gang, self.sysinfo, self.mtx, self.copier):
+        for svc in (self.osc, self.scheduler, self.gang, self.sysinfo, self.timesync, self.mtx, self.copier):
             try:
                 svc.stop()
             except Exception:
@@ -252,7 +256,7 @@ class Engine:
         return {"enabled": enabled, "supported": self.ntp_supported, "active": enabled and self.ntp_supported,
                 "lead_sec": r.get("ntp_lead_sec"), "align_sec": r.get("ntp_align_sec"),
                 "timeout_sec": r.get("ntp_timeout_sec"),
-                "clock_synced": ntpstart.clock_synced(), "warning": warn}
+                "clock_synced": ntpstart.clock_synced(), "clock": self.timesync.summary, "warning": warn}
 
     def _warn_ntp(self) -> None:
         st = self.ntp_status()
@@ -385,7 +389,7 @@ class Engine:
         sysi = self.sysinfo.summary()
         return {"host": {"name": self.host_name, "version": VERSION, "build": BUILD,
                          "whep_port": self.config.section("mediamtx")["whep_port"]}, "channels": chans,
-                "sys": {"cpu": sysi.get("cpu"), "mem": sysi.get("mem"),
+                "sys": {"cpu": sysi.get("cpu"), "mem": sysi.get("mem"), "clock": self.timesync.summary,
                         "gpus": [{"util": g.get("util"), "enc": g.get("enc")} for g in (sysi.get("gpus") or [])],
                         "disks": [{"paths": d["paths"], "roles": d.get("roles", []), "free": d["free"],
                                    "total": d["total"], "est_sec": d["est_sec"], "ok": d.get("ok")}

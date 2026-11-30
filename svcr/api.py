@@ -80,6 +80,10 @@ def create_app(engine) -> FastAPI:
     def gang_page():
         return page("gang.html")
 
+    @app.get("/timesync", include_in_schema=False)
+    def timesync_page():
+        return page("timesync.html")
+
     @app.get("/favicon.ico", include_in_schema=False)
     def favicon():
         return FileResponse(os.path.join(WEB, "favicon.ico"))
@@ -370,6 +374,49 @@ def create_app(engine) -> FastAPI:
         if not engine.scheduler.delete(sid):
             raise HTTPException(404, "no such schedule")
         return {"ok": True}
+
+    # ------------------------------------------------------------------ time sync (chrony)
+    @app.get("/api/v1/timesync", tags=["timesync"])
+    def timesync_status():
+        """chrony state, clock-source quality, svcr-managed sources / NTP server role."""
+        return engine.timesync.status()
+
+    @app.put("/api/v1/timesync", tags=["timesync"])
+    def timesync_apply(settings: dict = Body(...), request: Request = None):
+        log.warning("time sync settings change requested by %s", _client(request))
+        try:
+            return engine.timesync.apply(settings)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        except PermissionError as e:
+            raise HTTPException(403, str(e))
+        except (RuntimeError, OSError) as e:
+            raise HTTPException(500, str(e))
+
+    @app.post("/api/v1/timesync/probe", tags=["timesync"])
+    def timesync_probe(host: str = Body(..., embed=True)):
+        """One SNTP exchange with `host`: reachable, stratum, offset, delay."""
+        from .timesync import sntp_probe
+        try:
+            return sntp_probe(host)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        except OSError as e:
+            return {"host": host, "ok": False, "error": f"응답 없음: {e}"}
+
+    @app.post("/api/v1/timesync/makestep", tags=["timesync"])
+    def timesync_makestep(request: Request, force: bool = False):
+        """Step the system clock to the NTP time now (refused while recording unless force)."""
+        busy = [s["name"] for s in engine.channels_snapshot() if s.get("record")]
+        if busy and not force:
+            raise HTTPException(409, f"녹화 중인 채널이 있음: {', '.join(busy)}")
+        log.warning("clock step requested by %s", _client(request))
+        try:
+            return {"result": engine.timesync.makestep()}
+        except PermissionError as e:
+            raise HTTPException(403, str(e))
+        except RuntimeError as e:
+            raise HTTPException(500, str(e))
 
     # ------------------------------------------------------------------ gang
     @app.get("/api/v1/gang", tags=["gang"])

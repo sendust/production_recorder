@@ -88,6 +88,18 @@ NTP 시작 대기가 신호 lock 전의 컬러바 프레임도 함께 버립니�
   시스템 시계가 NTP 동기화되지 않았으면(timedatectl) 설정 화면과 메인 화면 "NTP 시작 ⚠" 표시로 경고합니다.
 - 프레임 단위로 맞추려면 입력이 genlock 되어 있고 호스트 시계가 LAN NTP(chrony) 또는 PTP 로 1 ms 이내로 맞아야 합니다.
 
+### 시간 동기 (chrony) — `/timesync` (설정 화면 상단 "시간 동기 (chrony)")
+- **상태**: `chronyc tracking / sources / sourcestats` 를 5초마다 읽어 시계 품질을 계산합니다.
+  정밀도 = |offset| + RMS offset + 기준 소스 std dev → 우수 ≤ 0.5 ms · 양호 ≤ 2 ms · 보통 ≤ 8 ms · 불량, 그 밖에 미동기 / 로컬 기준.
+  UTC 기준 최대 오차(root delay/2 + root dispersion)는 따로 표시합니다(같은 소스를 따르는 호스트끼리의 오차는 이보다 훨씬 작음).
+- 같은 품질 표시가 메인 화면 시스템 구역의 **CLOCK** 타일(클릭 → `/timesync`), Gang 화면 호스트 줄의 **CLK** 배지, NTP 시작 설정 옆에 나옵니다.
+- **clock source 설정**: 호스트 IP/이름 + iburst / prefer / minpoll / maxpoll. "테스트" 는 적용 전에 NTP 질의 1회(stratum·offset·왕복 지연).
+  svcr 는 `<sourcedir>/svcr.sources` 와 `<confdir>/svcr-server.conf` 두 파일만 씁니다. "다른 시간 소스 끄기" 는 sourcedir 의 다른
+  `*.sources` 를 `*.sources.svcr-off` 로 바꿔 끄고, 끄면 되돌립니다(chrony.conf / conf.d 안의 server·pool 줄은 건드리지 않음).
+- **NTP 서버 역할**(격리 환경): allow 대역, `local stratum N [orphan]` — 상위 소스가 없어도 이 호스트가 기준 시계가 됩니다.
+  소스 변경은 `chronyc reload sources`, 서버 역할 변경은 chrony 재시작으로 적용. "지금 즉시 맞추기" = `chronyc makestep` (녹화 중이면 확인 후).
+- 쓰기는 root 로 실행 중인 서버(svcr2.service)에서만 가능합니다. API: `GET/PUT /api/v1/timesync`, `POST /api/v1/timesync/probe`, `POST /api/v1/timesync/makestep`.
+
 MediaMTX 경로(`svcr_<채널>_v/a12/a34/a56/a78`)는 API 로 **ffmpeg 이 돌고 있는 채널만** 등록하고, 채널이 멈추면 지웁니다
 (멈춘 채널의 UDP 소스가 10초마다 `read udp …: i/o timeout` 을 찍지 않도록). 연결 확인도 API 호출로 합니다.
 MediaMTX API 를 쓸 수 없으면 `GET /api/v1/mediamtx/yaml` 결과(모든 채널)를 mediamtx.yml 의 `paths:` 에 넣으면 됩니다.
@@ -118,7 +130,7 @@ MediaMTX API 를 쓸 수 없으면 `GET /api/v1/mediamtx/yaml` 결과(모든 채
 - 같은 채널의 시간이 겹치는 예약은 거부합니다. 연속된 예약(A 종료 = B 시작)은 B 타이틀로 새 파일을 시작합니다.
 - 진행 중인 예약을 중지하거나 삭제하면, 그 예약이 시작한 녹화도 정지합니다(수동 녹화는 건드리지 않음).
 
-파일 탐색기 (메인 화면, 예약 카드와 로그 사이, 접기/펼치기):
+Media browser (sVCR) — 파일 탐색기 (메인 화면, 예약 카드와 로그 사이, 접기/펼치기):
 - 위/아래 두 창: 위 = 녹화 경로(rec_path), 아래 = **즐겨찾기**(표시 이름 + 경로, 추가/편집/제거, 서버 config `files.favorites` 에 저장).
   가운데 막대를 끌어 위/아래 비율, 맨 아래 손잡이를 끌어 탐색기 전체 높이를 바꿉니다(브라우저에 기억)
 - 파일 목록, 폴더 만들기, 다른 폴더로 이동(같은 디스크 안), 삭제(폴더는 비어 있을 때만), 이름 바꾸기
@@ -138,7 +150,7 @@ MediaMTX API 를 쓸 수 없으면 `GET /api/v1/mediamtx/yaml` 결과(모든 채
   복사는 서버에서 하나씩 차례로 진행하고, 탐색기 아래 "복사 작업" 목록에 진행률·속도·남은 시간·파일 수가 표시됩니다(취소 가능, 페이지를 닫아도 계속).
   같은 이름이 있으면 덮어쓰지 않고 거부, 녹화/전송 중인 파일은 복사 불가, 여유 공간이 모자라면 거부합니다.
   복사 중인 파일은 숨김 임시 이름(`.<이름>.svcr-part`)으로 쓰고 끝나면 이름을 바꿉니다(수정 시각 유지). 취소/실패 시 임시 파일만 지우고, 이미 끝난 파일은 남습니다.
-  속도 제한: 설정 → 녹화/파일명 → "파일 탐색기 복사 속도 제한"(`files.copy_limit_mbps`, 기본 0 = 제한 없음)
+  속도 제한: 설정 → 녹화/파일명 → "Media browser 복사 속도 제한"(`files.copy_limit_mbps`, 기본 0 = 제한 없음)
 - 녹화 중인 파일(수정 시각이 2초 이내, 또는 채널이 쓰는 중)은 🔴 표시하고 선택·이동·삭제·이름 바꾸기를 막습니다. 전송 중인 파일도 막습니다
 - 전송·복사·변환 진행 막대에는 작업이 도는 동안 왼쪽에서 오른쪽으로 빛이 지나가는 효과가 있습니다.
 
@@ -146,7 +158,7 @@ MediaMTX API 를 쓸 수 없으면 `GET /api/v1/mediamtx/yaml` 결과(모든 채
 - 메인·설정·Gang 화면 머리에 **실행 중인 백엔드 버전**(git commit 해시 · 커밋 날짜/시간)을 표시합니다. 서버를 시작할 때 소스 트리에서 읽으므로,
   재시작 후 최신 코드가 반영됐는지 바로 확인할 수 있습니다. 시작 시점에 커밋되지 않은 변경이 있었으면 "수정됨"(주황)이 붙고, 마우스를 올리면 commit 전체·제목·서버 시작 시각이 보입니다.
   Gang 화면은 등록된 각 호스트의 버전도 호스트 이름 옆에 표시합니다. API: `/api/v1/info` 의 `build`, `/api/v1/status` 의 `host.build`
-- 메인 화면은 시스템 · 채널 · 예약 녹화 · 파일 탐색기 · 로그 구역마다 배경색과 머리 줄 색을 조금씩 달리해 구역을 쉽게 구분합니다.
+- 메인 화면은 시스템 · 채널 · 예약 녹화 · Media browser · 로그 구역마다 배경색과 머리 줄 색을 조금씩 달리해 구역을 쉽게 구분합니다.
 
 Gang 화면:
 - 채널 카드: 녹화 경과 시간을 크게(26px), 카드 폭은 이전보다 25% 넓게(최소 238px).

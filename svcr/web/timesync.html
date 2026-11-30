@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SVCR Time Sync</title>
+<link rel="icon" href="/favicon.ico">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="top">
+  <h1>시간 동기 (chrony)</h1>
+  <span class="muted" id="hostname"></span>
+  <span class="clock" id="clock"></span>
+  <span id="build"></span>
+  <span class="grow"></span>
+  <span id="dirty" class="pill warn" style="display:none">적용 안 됨</span>
+  <button id="revert">되돌리기</button>
+  <button class="primary" id="apply">chrony 에 적용</button>
+  <nav><a href="/">녹화</a><a href="/settings">설정</a><a href="/gang" target="svcr_gang">Gang</a></nav>
+</header>
+<main>
+  <div id="errors"></div>
+  <div id="permNote"></div>
+  <section class="panel">
+    <div class="hd">이 호스트의 시계 <span id="gradePill"></span><span class="grow"></span>
+      <span class="muted" id="updated"></span>
+      <button class="small" id="makestep" title="chronyc makestep: 시스템 시계를 지금 NTP 시각으로 한 번에 맞춤 (녹화 중에는 거부)">지금 즉시 맞추기</button></div>
+    <div class="bd kvgrid" id="tracking"></div>
+  </section>
+  <section class="panel">
+    <div class="hd">시간 소스 품질 (chronyc sources)</div>
+    <div class="bd" id="sources"></div>
+  </section>
+  <section class="panel">
+    <div class="hd">clock source 설정 <span class="grow"></span>
+      <button class="small primary" id="addSrc">+ 소스 추가</button></div>
+    <div class="bd" id="srcEdit"></div>
+  </section>
+  <section class="panel">
+    <div class="hd">NTP 서버 역할 (이 호스트가 다른 호스트의 clock source)</div>
+    <div class="bd" id="serverEdit"></div>
+  </section>
+</main>
+<script src="/static/common.js"></script>
+<script src="/static/timesync.js"></script>
+</body>
+</html>

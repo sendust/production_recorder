@@ -131,6 +131,7 @@ function render() {
       el("a", { href: h.url, target: "_blank", class: "mono" }, h.url),
       h.host && h.host.build ? buildBadge(h.host.build) : null,
       h.latency_ms !== null && h.latency_ms !== undefined ? el("span", { class: "muted" }, `${h.latency_ms} ms`) : null,
+      h.online && h.sys ? clockPill(h.sys.clock) : null,
       el("span", { class: "grow" }),
       el("button", { class: "small", onclick: () => {
         const ks = h.channels.map(c => key(h.id, c.id)); const all = ks.every(k => SEL.has(k));

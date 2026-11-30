@@ -205,7 +205,11 @@ function renderGlobal() {
     const bad = !st.supported ? "⚠ 이 서버의 ffmpeg 에 -wait_for_ntp 가 없음 → 저장해도 동기 시작 없이 바로 녹화"
       : st.clock_synced === false ? "⚠ 시스템 시계가 NTP 동기화되지 않음 (timedatectl) → 호스트 간 시작 프레임이 어긋날 수 있음" : "";
     ntpWarnEl.className = "wstat " + (bad ? "bad" : "ok");
-    ntpWarnEl.textContent = bad || `✓ ffmpeg -wait_for_ntp 지원 · 시스템 시계 NTP ${st.clock_synced ? "동기화됨" : "상태 알 수 없음"}`;
+    const c = st.clock;
+    const q = c ? ` · 시계 품질 ${c.label}${c.precision_ms != null && c.synced ? ` ±${fmtMs(c.precision_ms)}` : ""} (${c.source || "-"})` : "";
+    if (!bad && c && ["poor", "unsync"].includes(c.grade)) ntpWarnEl.className = "wstat bad";
+    ntpWarnEl.textContent = (bad || `✓ ffmpeg -wait_for_ntp 지원 · 시스템 시계 NTP ${st.clock_synced ? "동기화됨" : "상태 알 수 없음"}`) + q;
+    ntpWarnEl.title = clockTitle(c) + "\n\n자세히: 상단 '시간 동기 (chrony)'";
   }
   ntpWarn();
   const tmplHelp = `토큰: ${META.filename_tokens.join(" ")} — {date}/{time} 은 세그먼트마다 갱신`;
@@ -250,8 +254,8 @@ function renderGlobal() {
       "시작 시각 이후 최대 이만큼 더 기다린 뒤 경고를 남기고 그냥 녹화를 시작합니다 (0.5 ~ 20, 기본 3).\n\n" +
       "ffmpeg 의 -wait_for_ntp_timeout 은 입력을 연 순간부터 세므로, svcr 는 '시작 시각까지 남은 시간 + 이 값' 을 넘깁니다 " +
       "→ 이 값을 작게 해도 시작 시각보다 먼저 녹화가 시작되지는 않습니다."),
-    field("파일 탐색기 복사 속도 제한 (Mbps)", bind(CFG.files = CFG.files || { favorites: [] }, "copy_limit_mbps", "number", { step: "10" }),
-      "파일 탐색기에서 위 창 → 아래 창(즐겨찾기)으로 복사할 때의 최대 속도. 녹화 중인 디스크를 읽는 복사가 " +
+    field("Media browser 복사 속도 제한 (Mbps)", bind(CFG.files = CFG.files || { favorites: [] }, "copy_limit_mbps", "number", { step: "10" }),
+      "Media browser 에서 위 창 → 아래 창(즐겨찾기)으로 복사할 때의 최대 속도. 녹화 중인 디스크를 읽는 복사가 " +
       "녹화를 방해하지 않도록 제한할 때 사용. 0 = 제한 없음 (기본). 복사는 한 번에 하나씩 차례로 진행."));
   document.getElementById("fPreview").replaceChildren(
     field("프리뷰 사용", el("label", { class: "chk" }, bind(p, "enabled", "bool"), "WebRTC 프리뷰 / 레벨미터")),

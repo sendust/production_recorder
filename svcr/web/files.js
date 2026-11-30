@@ -138,7 +138,7 @@ class FxPane {
       } else {
         await this.loadFavs(lsGet(`${this.key}.sel`, null));
       }
-    } catch (e) { toast(`파일 탐색기: ${e.message}`, true); }
+    } catch (e) { toast(`Media browser: ${e.message}`, true); }
   }
 
   async loadFavs(selectPath) {
@@ -623,7 +623,7 @@ function buildFileExplorer() {
   FX.panes = [top, bottom];
   const box = el("div", { class: "fx-box" });
   const splitter = el("div", { class: "fx-split", title: "끌어서 위/아래 창 높이 조절" });
-  const resizer = el("div", { class: "fx-resize", title: "끌어서 파일 탐색기 전체 높이 조절" });
+  const resizer = el("div", { class: "fx-resize", title: "끌어서 Media browser 전체 높이 조절" });
   let split = lsGet("fx.split", 0.5), height = lsGet("fx.height", 620);
   const apply = () => {
     box.style.height = `${height}px`;

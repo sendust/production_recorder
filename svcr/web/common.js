@@ -231,3 +231,23 @@ async function showBuild(nodeId) {
   try { const info = await api("GET", "/api/v1/info"); node.replaceChildren(buildBadge(info.build, "build")); }
   catch { node.replaceChildren(buildBadge(null, "build")); }
 }
+
+// System clock quality (chrony) - c = /api/v1/status .sys.clock or sysinfo .clock
+const fmtMs = v => v === null || v === undefined ? "-" : Math.abs(v) >= 100 ? `${v.toFixed(0)} ms`
+  : Math.abs(v) >= 1 ? `${v.toFixed(2)} ms` : `${(v * 1000).toFixed(0)} µs`;
+function clockTitle(c) {
+  if (!c) return "시계 상태 정보 없음 (이전 버전 서버?)";
+  if (!c.running) return `chrony 응답 없음 — ${c.text || ""}`;
+  return [`시계 품질: ${c.label}`, `clock source: ${c.source || "-"}${c.source_ip ? ` (${c.source_ip})` : ""} · stratum ${c.stratum ?? "-"}`,
+    `정밀도 ±${fmtMs(c.precision_ms)}  (|offset| + RMS + 소스 jitter)`,
+    `offset ${fmtMs(c.offset_ms)} · RMS ${fmtMs(c.rms_ms)} · jitter ${fmtMs(c.jitter_ms)}`,
+    `UTC 기준 최대 오차 (root distance) ${fmtMs(c.root_dist_ms)}`,
+    c.update_age !== null && c.update_age !== undefined ? `마지막 갱신 ${Math.round(c.update_age)}초 전` : "",
+    `leap: ${c.leap || "-"}`].filter(Boolean).join("\n");
+}
+function clockPill(c, prefix = "CLK") {
+  const cls = c ? c.cls : "warn";
+  const val = !c ? "?" : c.grade === "unsync" || c.grade === "unknown" || c.grade === "local" ? c.label
+    : `${c.label} ±${fmtMs(c.precision_ms)}`;
+  return el("span", { class: `pill clk ${cls}`, title: clockTitle(c) }, `${prefix} ${val}`);
+}

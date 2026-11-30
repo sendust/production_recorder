@@ -77,6 +77,10 @@ section.panel.collapsed > .bd { display: none; }
 .metric .bar { height: 10px; margin-top: 1px; background: #0b0e12; border-radius: 5px; overflow: hidden; border: 1px solid var(--line); }
 .metric .bar > i { display: block; height: 100%; background: linear-gradient(90deg, #2c7be5, #3d8bfd); }
 .metric .bar > i.hi { background: linear-gradient(90deg, #d68910, #f0a020); }
+.metric .v.clk-ok { color: var(--ok); }
+.metric .v.clk-warn { color: var(--warn); }
+.metric .v.clk-bad { color: #ff6b6b; }
+.pill.clk { font-family: var(--mono); cursor: help; }
 .metric .bar > i.full { background: linear-gradient(90deg, #b03030, #e5343b); }
 
 /* ---------------- channel cards ---------------- */

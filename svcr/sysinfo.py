@@ -141,7 +141,7 @@ class SysMonitor(threading.Thread):
                           "percpu": psutil.cpu_percent(None, percpu=True), "mem": vm.percent,
                           "mem_used": vm.total - vm.available, "mem_total": vm.total,
                           "load": os.getloadavg()[0], "cores": psutil.cpu_count(),
-                          "gpus": gpus, "nics": nics}
+                          "gpus": gpus, "nics": nics, "clock": self.engine.timesync.summary}
                 self.history.append({"t": round(sample["t"], 1), "cpu": sample["cpu"], "mem": sample["mem"],
                                      "gpu": gpus[0]["util"] if gpus else None,
                                      "enc": gpus[0]["enc"] if gpus else None,
@@ -212,4 +212,4 @@ class SysMonitor(threading.Thread):
 
     def summary(self) -> dict:
         s = self.latest or {}
-        return {k: s.get(k) for k in ("t", "cpu", "mem", "mem_used", "mem_total", "load", "gpus", "nics", "disks")}
+        return {k: s.get(k) for k in ("t", "cpu", "mem", "mem_used", "mem_total", "load", "gpus", "nics", "disks", "clock")}

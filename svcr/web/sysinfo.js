@@ -111,6 +111,24 @@ class SysPanel {
       this.draw(t.body, [rx, tx], scale, tStart, tEnd, [v.rx / scale, v.tx / scale], [SYS_COLORS.rx, SYS_COLORS.tx]);
     }
 
+    // system clock quality (chrony): grade + precision, click opens the time sync page
+    if (s.clock) {
+      const c = s.clock;
+      t = this.tile("clock", "disk");
+      const exact = !["unsync", "unknown", "local"].includes(c.grade);
+      this.setText(t, "CLOCK", c.source || "", `${c.label}${exact ? `  ±${fmtMs(c.precision_ms)}` : ""}`, clockTitle(c) + "\n\n클릭: 시간 동기 (chrony) 설정");
+      t.val.className = `v clk-${c.cls}`;
+      if (!t.node.dataset.link) {
+        t.node.dataset.link = "1"; t.node.style.cursor = "pointer";
+        t.node.addEventListener("click", () => window.open("/timesync", "svcr_settings"));
+      }
+      // precision on a log scale: 0.1 ms (empty) .. 30 ms (full)
+      const frac = exact ? Math.max(0.02, Math.min(1, Math.log10(Math.max(c.precision_ms, 0.1) / 0.1) / Math.log10(300))) : 1;
+      t.body.replaceChildren(el("div", { class: "bar" }, el("i", { class: c.cls === "ok" ? "" : c.cls === "warn" ? "hi" : "full", style: `width:${(frac * 100).toFixed(1)}%` })),
+        el("div", {}, c.running ? `offset ${fmtMs(c.offset_ms)} · RMS ${fmtMs(c.rms_ms)} · stratum ${c.stratum ?? "-"}` : (c.text || "")),
+        el("div", { class: "muted" }, c.running ? `UTC 최대 오차 ${fmtMs(c.root_dist_ms)}${c.update_age != null ? ` · ${Math.round(c.update_age)}초 전 갱신` : ""}` : ""));
+    }
+
     (s.disks || []).forEach((d, i) => {
       t = this.tile(`disk:${d.paths.join("|")}`, "disk");
       const pct = d.total ? (1 - d.free / d.total) * 100 : 0;
