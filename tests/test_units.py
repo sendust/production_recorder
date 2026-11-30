@@ -286,6 +286,7 @@ def test_timesync_parsers_grades_and_settings(tmp_path):
     s = ts.summarize(tr, src, st, True, now=1795996250.0)
     assert s["grade"] == "good" and s["synced"] and 0.9 < s["precision_ms"] < 1.1
     assert abs(s["root_dist_ms"] - 6.99) < 0.01
+    assert s["stratum"] == 4 and s["source_stratum"] == 3
     assert ts.source_quality(src[0], st[src[0]["name"]])["grade"] == "good"
     assert ts.source_quality(src[1], None)["grade"] == "unsync"
     # not synchronised / local reference / chrony down

@@ -139,6 +139,7 @@ def summarize(tracking: Optional[dict], sources: List[dict], stats: Dict[str, di
             f"{src} · stratum {tracking['stratum']}")
     return {"grade": g, "label": GRADES[g][0], "cls": GRADES[g][1], "running": True,
             "synced": not unsync, "source": src, "stratum": tracking["stratum"],
+            "source_stratum": sel["stratum"] if sel and not local else None,
             "precision_ms": round(precision_ms, 3), "offset_ms": round((tracking["offset"] or 0) * 1000, 3),
             "rms_ms": round(rms * 1000, 3), "jitter_ms": round(sd * 1000, 3) if sd is not None else None,
             "root_dist_ms": round(root_ms, 3), "update_age": round(age, 1) if age is not None else None,

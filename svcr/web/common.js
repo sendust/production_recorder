@@ -238,7 +238,8 @@ const fmtMs = v => v === null || v === undefined ? "-" : Math.abs(v) >= 100 ? `$
 function clockTitle(c) {
   if (!c) return "시계 상태 정보 없음 (이전 버전 서버?)";
   if (!c.running) return `chrony 응답 없음 — ${c.text || ""}`;
-  return [`시계 품질: ${c.label}`, `clock source: ${c.source || "-"}${c.source_ip ? ` (${c.source_ip})` : ""} · stratum ${c.stratum ?? "-"}`,
+  return [`시계 품질: ${c.label}`, `clock source: ${c.source || "-"}${c.source_ip ? ` (${c.source_ip})` : ""}${c.source_stratum != null ? ` · 소스 stratum ${c.source_stratum}` : ""}`,
+    `이 호스트 stratum ${c.stratum ?? "-"}`,
     `정밀도 ±${fmtMs(c.precision_ms)}  (|offset| + RMS + 소스 jitter)`,
     `offset ${fmtMs(c.offset_ms)} · RMS ${fmtMs(c.rms_ms)} · jitter ${fmtMs(c.jitter_ms)}`,
     `UTC 기준 최대 오차 (root distance) ${fmtMs(c.root_dist_ms)}`,

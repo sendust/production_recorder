@@ -26,8 +26,11 @@ function renderStatus() {
     kv("시계 품질", el("span", {}, gpill(s), " ", s.text || ""), PRECISION_HELP),
   ];
   if (t) rows.push(
-    kv("clock source", el("span", { class: "mono" }, `${s.source || t.ref_name}${s.source_ip ? ` (${s.source_ip})` : ""} · stratum ${t.stratum}`),
-      "현재 기준으로 선택된 소스 (chronyc tracking 의 Reference ID). stratum = 원자시계로부터의 단계 (이 호스트 = 소스 + 1)"),
+    kv("clock source", el("span", { class: "mono" }, `${s.source || t.ref_name}${s.source_ip ? ` (${s.source_ip})` : ""}` +
+      (s.source_stratum != null ? ` · 소스 stratum ${s.source_stratum} → 이 호스트 stratum ${t.stratum}` : ` · 이 호스트 stratum ${t.stratum}`)),
+      "현재 기준으로 선택된 소스 (chronyc tracking 의 Reference ID).\n\nstratum = 기준 시계(원자시계·GPS)로부터 몇 단계 떨어졌는지. " +
+      "소스를 따라가는 호스트는 소스 + 1 (아래 '시간 소스 품질' 표의 stratum 은 소스 서버 자신의 값). " +
+      "stratum 숫자는 정확도가 아님 — 정확도는 정밀도와 UTC 기준 최대 오차로 판단"),
     kv("정밀도", el("span", { class: "mono" }, `±${fmtMs(s.precision_ms)}  (offset ${fmtMs(s.offset_ms)} · RMS ${fmtMs(s.rms_ms)} · jitter ${fmtMs(s.jitter_ms)})`), PRECISION_HELP),
     kv("UTC 기준 최대 오차", el("span", { class: "mono" }, `${fmtMs(s.root_dist_ms)}  (root delay ${fmtMs((t.root_delay || 0) * 1000)} / 2 + dispersion ${fmtMs((t.root_dispersion || 0) * 1000)})`),
       "원자시계(stratum 1)까지 경로 전체의 최대 오차 한계. 인터넷 NTP 를 쓰면 수 ms. " +
@@ -46,7 +49,7 @@ function renderStatus() {
     srcBox.replaceChildren(el("div", { class: "muted" }, s.running ? "시간 소스가 없습니다." : "chrony 응답 없음"));
   } else {
     srcBox.replaceChildren(el("table", { class: "list" },
-      el("tr", {}, ...["상태", "소스", "stratum", "poll", "reach", "마지막 수신", "offset", "오차 범위", "std dev", "품질"].map(h => el("th", {}, h))),
+      el("tr", {}, ...["상태", "소스", "소스 stratum", "poll", "reach", "마지막 수신", "offset", "오차 범위", "std dev", "품질"].map(h => el("th", {}, h))),
       ...ST.sources.map(x => el("tr", {},
         el("td", { title: x.state_text }, el("b", { class: "mono" }, `${x.mode}${x.state}`), " ", el("span", { class: "muted" }, x.state_text)),
         el("td", { class: "mono" }, x.host ? `${x.host} (${x.name})` : x.name),

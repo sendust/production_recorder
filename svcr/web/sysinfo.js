@@ -125,7 +125,7 @@ class SysPanel {
       // precision on a log scale: 0.1 ms (empty) .. 30 ms (full)
       const frac = exact ? Math.max(0.02, Math.min(1, Math.log10(Math.max(c.precision_ms, 0.1) / 0.1) / Math.log10(300))) : 1;
       t.body.replaceChildren(el("div", { class: "bar" }, el("i", { class: c.cls === "ok" ? "" : c.cls === "warn" ? "hi" : "full", style: `width:${(frac * 100).toFixed(1)}%` })),
-        el("div", {}, c.running ? `offset ${fmtMs(c.offset_ms)} · RMS ${fmtMs(c.rms_ms)} · stratum ${c.stratum ?? "-"}` : (c.text || "")),
+        el("div", {}, c.running ? `offset ${fmtMs(c.offset_ms)} · RMS ${fmtMs(c.rms_ms)} · 이 호스트 stratum ${c.stratum ?? "-"}` : (c.text || "")),
         el("div", { class: "muted" }, c.running ? `UTC 최대 오차 ${fmtMs(c.root_dist_ms)}${c.update_age != null ? ` · ${Math.round(c.update_age)}초 전 갱신` : ""}` : ""));
     }
 
