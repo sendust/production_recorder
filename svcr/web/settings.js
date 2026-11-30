@@ -98,11 +98,16 @@ function channelEditor(ch) {
   const codecInfo = () => META.codecs.find(c => c.id === ch.codec) || {};
   const proresRow = el("span");
   const fragRow = el("span");
+  const proxyRow = el("span");
+  const proxyNote = el("span", { class: "muted mono" });
   const xferNote = el("span");
   const refresh = () => {
     example.textContent = exampleName(ch);
     proresRow.style.display = codecInfo().prores ? "" : "none";
     fragRow.style.display = codecInfo().fragmentable ? "" : "none";
+    proxyRow.style.display = codecInfo().ext === "mxf" ? "" : "none";
+    const root = (CFG.proxy || {}).path || ch.target_path;
+    proxyNote.textContent = !ch.proxy ? "" : root ? `→ ${root}/${exampleName(ch).replace(/\.mxf$/, "")}/` : "⚠ 전송 경로(target_path) 또는 프록시 저장 경로가 필요";
     const ci = codecInfo(), method = (CFG.recording || {}).transfer_method || "copy";
     const ok = ci.copy_only ? method === "copy" : ci.transfer_allowed;
     xferNote.textContent = !ok ? "이 코덱(TS / MOV / MP4)은 binary copy 전송 방식에서만 전송 가능 (bmx 는 MXF 전용)"
@@ -143,8 +148,17 @@ function channelEditor(ch) {
         "켜면: ffmpeg 가 비정상 종료돼도 그 직전까지 재생 가능 (1초 단위 조각). " +
         "끄면(기본): 일반 MP4/MOV — 편집기 호환성 최상, 단 비정상 종료 시 파일 전체를 열 수 없음. " +
         "일부 편집기(특히 Avid)는 fragmented 파일을 못 읽을 수 있으니 사용 전 확인")), fragRow),
-      field("녹화 경로 (rec_path)", pathInput(ch, "rec_path")),
-      field("전송 경로 (target_path)", pathInput(ch, "target_path"), () => xferNote.textContent),
+      (proxyRow.append(field("프록시 인코더",
+        el("div", { style: "display:grid;gap:2px" },
+          el("label", { class: "chk" }, bind(ch, "proxy", "bool", { onchange: refresh }), "녹화 중인 MXF 로 프록시(H.264) + 카탈로깅 이미지 생성"),
+          proxyNote),
+        "켜면 녹화 중인 원본 MXF 를 따라 읽어 target 경로(또는 '프록시 인코더' 구역의 저장 경로)에 원본 파일명과 같은 폴더를 만들고 " +
+        "그 안에 저해상도 H.264 동영상(<파일명>.mp4)과 카탈로깅 이미지(<프레임번호>.jpg)를 만듭니다. " +
+        "MXF 녹화 코덱에서만 사용 가능. 전송(transfer) 켜기/끄기와는 별개.\n\n" +
+        "녹화 중에 켜면 지금 녹화 중인 파일부터 바로 시작 (이미 녹화된 부분은 '녹화 중 전송 시작 속도 제한' 속도로 따라잡음). " +
+        "끄면 다음 파일부터 적용 (진행 중인 프록시는 끝까지).")), proxyRow),
+      field("녹화 경로 (rec_path)", pathInput(ch, "rec_path", refresh)),
+      field("전송 경로 (target_path)", pathInput(ch, "target_path", refresh), () => xferNote.textContent),
       field("파일명 prefix", bind(ch, "prefix", "text", { onchange: refresh, placeholder: "예: SBS" }), "{prefix} 위치에 'prefix_' 로 들어감"),
       field("세그먼트 녹화", el("label", { class: "chk" }, bind(ch, "segment_enabled", "bool"), "파일 나누기 사용")),
       field("세그먼트 주기 (분)", bind(ch, "segment_minutes", "number", { step: "1" })),
@@ -178,7 +192,7 @@ function addChannel() {
   CFG.channels.push({ id, name: `CH${id}`, enabled: true, device: free ? free.name : "",
     format_code: "Hi59", input_extra: "", codec: last.codec || "xdcam50", prores_profile: "hq",
     rec_path: last.rec_path || "/mnt/rec", target_path: last.target_path || "", prefix: "",
-    segment_enabled: true, segment_minutes: 60, audio_depth: 16, fragmented: false });
+    segment_enabled: true, segment_minutes: 60, audio_depth: 16, fragmented: false, proxy: false });
   setDirty(true); renderChannels();
 }
 
@@ -257,6 +271,37 @@ function renderGlobal() {
     field("Media browser 복사 속도 제한 (Mbps)", bind(CFG.files = CFG.files || { favorites: [] }, "copy_limit_mbps", "number", { step: "10" }),
       "Media browser 에서 위 창 → 아래 창(즐겨찾기)으로 복사할 때의 최대 속도. 녹화 중인 디스크를 읽는 복사가 " +
       "녹화를 방해하지 않도록 제한할 때 사용. 0 = 제한 없음 (기본). 복사는 한 번에 하나씩 차례로 진행."));
+  const x = CFG.proxy;
+  const x264In = bind(x, "x264_preset", "select", { options: ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium"].map(v => ({ value: v, label: v })) });
+  const syncEnc = () => { x264In.disabled = x.video_encoder !== "libx264"; };
+  syncEnc();
+  const proxyChans = CFG.channels.filter(c => c.proxy).map(c => c.name);
+  document.getElementById("fProxy").replaceChildren(
+    field("사용 채널", el("span", { class: "muted" }, proxyChans.length ? proxyChans.join(", ") : "없음 (채널 설정에서 '프록시 인코더' 를 켜세요)"),
+      "채널별 켜기/끄기는 위 채널 설정의 '프록시 인코더' (MXF 코덱 채널만)"),
+    field("저장 경로", pathInput(x, "path", renderChannels),
+      "비우면(기본) 각 채널의 전송 경로(target_path). 이 아래에 원본 파일명(확장자 제외)과 같은 폴더를 만들고 그 안에 <파일명>.mp4 와 카탈로깅 이미지를 저장"),
+    field("비디오 인코더", bind(x, "video_encoder", "select", { onchange: syncEnc, options: [
+      { value: "libx264", label: "libx264 (CPU, 기본)" }, { value: "h264_nvenc", label: "h264_nvenc (GPU)" }] }),
+      "h264_nvenc: 프리뷰와 같은 NVENC 세션 한도를 나눠 씀 (남는 세션이 없으면 libx264). 프록시 ffmpeg 는 낮은 CPU 우선순위(nice 10)로 실행 → 녹화가 항상 우선"),
+    field("x264 preset", x264In, "빠를수록 CPU 적게 사용, 화질/용량 효율은 낮아짐 (기본 veryfast)"),
+    field("해상도 (세로 px)", bind(x, "height", "number", { step: "2" }), "가로는 화면비에 맞춰 자동 (360 → 640x360). 144 ~ 1080"),
+    field("비디오 비트레이트 (kbps)", bind(x, "video_kbps", "number", { step: "100" }), "평균 비트레이트 (최대 1.5배). 360p 는 800 ~ 1500 정도"),
+    field("키프레임 간격 (초)", bind(x, "gop_sec", "number", { step: "0.5" }), "작을수록 탐색(seek)이 정확하고 빠름, 용량은 조금 늘어남 (기본 1)"),
+    field("디인터레이스", el("label", { class: "chk" }, bind(x, "deinterlace", "bool"), "yadif (인터레이스 원본의 줄무늬 제거, 프레임 수 유지)")),
+    field("오디오 트랙", bind(x, "audio_tracks", "text", { placeholder: "예: 1,2 (비우면 오디오 없음)" }),
+      "프록시에 넣을 원본 MXF 오디오 트랙 번호 (1~8, 쉼표로 구분). 스테레오 AAC 로 만들며 홀수 번째 → L, 짝수 번째 → R. 트랙 하나면 양쪽 같은 소리"),
+    field("오디오 비트레이트 (kbps)", bind(x, "audio_kbps", "number", { step: "32" })),
+    field("fragmented MP4", el("label", { class: "chk" }, bind(x, "fragmented", "bool"), "녹화 중에도 재생 가능 / 비정상 종료에도 그때까지 재생 가능 (권장)"),
+      "끄면 일반 MP4 (faststart) — 프록시가 끝나야 재생 가능. 원본 MXF 의 타임코드는 MP4 타임코드 트랙으로 들어감"),
+    field("카탈로깅 이미지", el("label", { class: "chk" }, bind(x, "catalog_enabled", "bool"), "장면 전환 / 일정 간격마다 JPG 생성"),
+      "파일명 = 원본 파일의 프레임 번호 (0 부터, 8자리: 00012345.jpg). 첫 프레임은 항상 생성"),
+    field("이미지 해상도 (세로 px)", bind(x, "catalog_height", "number", { step: "2" }), "기본 270 (480x270)"),
+    field("JPG 품질", bind(x, "catalog_quality", "number", { step: "1" }), "2 (최고) ~ 31 (최저), 기본 4"),
+    field("장면 전환 감도", bind(x, "scene_threshold", "number", { step: "0.05" }),
+      "ffmpeg scene 점수(0~1)가 이 값보다 크면 장면 전환으로 보고 이미지 생성. 작을수록 많이 생성. 0 = 장면 전환 이미지 끔 (기본 0.3)"),
+    field("장면 전환 최소 간격 (초)", bind(x, "min_gap_sec", "number", { step: "0.5" }), "플래시·빠른 컷이 이어질 때 이미지가 몰리지 않도록, 직전 이미지 후 이 시간 안의 장면 전환은 무시 (기본 1)"),
+    field("일정 간격 (초)", bind(x, "interval_sec", "number", { step: "1" }), "장면 전환이 없어도 직전 이미지로부터 이 시간이 지나면 이미지 생성. 0 = 끔 (기본 10)"));
   document.getElementById("fPreview").replaceChildren(
     field("프리뷰 사용", el("label", { class: "chk" }, bind(p, "enabled", "bool"), "WebRTC 프리뷰 / 레벨미터")),
     field("NVENC 우선", el("label", { class: "chk" }, bind(p, "prefer_nvenc", "bool"), "GPU 인코딩 (없으면 libx264)")),

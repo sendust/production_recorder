@@ -366,3 +366,75 @@ def test_timesync_parsers_grades_and_settings(tmp_path):
     p = ts.sntp_probe("127.0.0.1", port=srv.getsockname()[1])
     srv.close()
     assert p["ok"] and p["stratum"] == 2 and p["ref"] == "10.0.0.1" and abs(p["offset_ms"]) < 50
+
+
+def test_proxy_encoder_follows_growing_mxf(tmp_path):
+    import logging
+    import shutil
+    import subprocess
+    import threading
+    import time as _t
+    from types import SimpleNamespace
+    from svcr import proxy as px
+
+    ff = shutil.which("ffmpeg")
+    if not ff:
+        pytest.skip("ffmpeg not installed")
+    # 6 s 1080i-like MPEG-2 MXF with 8 mono PCM tracks and a hard cut at 3 s
+    src_full = tmp_path / "full.mxf"
+    audio = [a for i in range(8) for a in ("-f", "lavfi", "-i", f"sine=f={300 + 100 * i}:r=48000:d=6")]
+    graph = ("color=c=red:s=1920x1080:r=30000/1001:d=3[a];color=c=blue:s=1920x1080:r=30000/1001:d=3[b];"
+             "[a][b]concat=n=2:v=1:a=0,format=yuv422p[v]")
+    r = subprocess.run([ff, "-hide_banner", "-loglevel", "error", "-filter_complex", graph, *audio,
+                        "-map", "[v]", *[x for i in range(8) for x in ("-map", f"{i}:a")],
+                        "-c:v", "mpeg2video", "-b:v", "8M", "-g", "12", "-c:a", "pcm_s24le",
+                        "-timecode", "10:00:00;00", "-f", "mxf", "-y", str(src_full)], capture_output=True)
+    assert r.returncode == 0, r.stderr.decode()[-500:]
+
+    cfg = px.validate({"interval_sec": 2, "scene_threshold": 0.3, "min_gap_sec": 0.5,
+                       "height": 180, "catalog_height": 90}, [])
+    errs = []
+    px.validate({"audio_tracks": "0", "x264_preset": "slowest"}, errs)
+    assert len(errs) == 2
+    ctx = SimpleNamespace(ffmpeg=ff, config=SimpleNamespace(section=lambda name: cfg),
+                          nvenc=SimpleNamespace(acquire=lambda k: False, release=lambda k: None))
+    enc = px.ProxyEncoder("T1", 1, logging.getLogger("test.proxy"), ctx)
+
+    rec = tmp_path / "rec"
+    rec.mkdir()
+    src = rec / "CH1_20261130_120000.mxf"
+    data = src_full.read_bytes()
+
+    def grow():   # the "recording": the file grows in pieces over ~1.5 s
+        with open(src, "wb") as f:
+            for i in range(0, len(data), len(data) // 15 + 1):
+                f.write(data[i:i + len(data) // 15 + 1])
+                f.flush()
+                _t.sleep(0.1)
+
+    th = threading.Thread(target=grow)
+    th.start()
+    _t.sleep(0.05)
+    out_root = tmp_path / "target"
+    enc.segment_opened(str(src), str(out_root))
+    assert enc.has(str(src))
+    th.join()
+    enc.segment_closed(str(src))
+    deadline = _t.time() + 60
+    while enc.status()["active"] and _t.time() < deadline:
+        _t.sleep(0.2)
+    job = enc.status()["jobs"][-1]
+    assert job["state"] == "done", job
+    out = out_root / "CH1_20261130_120000"
+    jpgs = sorted(p.name for p in out.glob("*.jpg"))
+    # frame numbers: first frame, every 2 s (60 frames), the cut at frame 90 (3 s)
+    assert jpgs[:2] == ["00000000.jpg", "00000060.jpg"] and "00000090.jpg" in jpgs, jpgs
+    assert job["images"] == len(jpgs) and job["read"] == len(data)
+    pr = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_name,height,channels,start_time:"
+                         "format=duration", "-of", "json", str(out / "CH1_20261130_120000.mp4")],
+                        capture_output=True, text=True)
+    info = __import__("json").loads(pr.stdout)
+    st = {s.get("codec_name"): s for s in info["streams"]}
+    assert st["h264"]["height"] == 180 and st["aac"]["channels"] == 2
+    assert float(st["h264"]["start_time"]) == 0.0
+    assert abs(float(info["format"]["duration"]) - 6.0) < 0.2

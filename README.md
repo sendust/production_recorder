@@ -249,6 +249,22 @@ rec_path 여유 공간이 `min_free_gb` 아래로 떨어지면 녹화를 정지�
     전송 방식이 `bmx` 인데 쓸 수 없으면(시작 시, 또는 설정을 bmx 로 바꿀 때) 경고를 남기고 binary copy 로 전송합니다.
     이때 메인 화면 상단 표시가 빨간 `전송: bmx ⚠ → binary copy` 로 바뀌고, 설정 화면의 전송 방식 아래에도 경고가 표시됩니다(`/api/v1/info` 의 `transfer_warning`).
 
+## 프록시 인코더 (`svcr/proxy.py`)
+
+- 채널 설정의 **프록시 인코더**(`channels[].proxy`, MXF 코덱 채널만)를 켜면 녹화 파일(세그먼트)마다:
+  ```
+  <proxy.path 또는 채널 target_path>/<원본 파일명>/<원본 파일명>.mp4   저해상도 H.264 + AAC 스테레오 (+ 원본 타임코드 트랙)
+  <proxy.path 또는 채널 target_path>/<원본 파일명>/00012345.jpg        카탈로깅 이미지 (파일명 = 원본의 프레임 번호, 0부터)
+  ```
+- 녹화 중인 원본 MXF 를 스레드가 따라 읽어 별도 ffmpeg 의 stdin(`-f mxf -i pipe:0`)으로 넘기고, 파일이 닫히면 나머지를 보내고
+  파이프를 닫아 끝냅니다(실시간으로 따라가므로 세그먼트가 닫히고 1초 안에 끝남). 전송 켜기/끄기와는 별개입니다.
+- 카탈로깅 이미지: 첫 프레임 + 장면 전환(`scene` > 감도, 최소 간격 이상) + 직전 이미지로부터 일정 간격.
+  프레임 번호는 `setpts=round(N/FRAME_RATE/TB)` 로 pts 를 원본 프레임 번호로 만들고 `image2 -frame_pts 1` 로 파일명에 씁니다.
+- 규격은 설정 → **프록시 인코더** 구역(`proxy`): 저장 경로, 인코더(libx264 / h264_nvenc), 해상도, 비트레이트, 키프레임 간격,
+  디인터레이스(yadif), 오디오 트랙(예 `1,2`), fragmented MP4, 이미지 해상도·JPG 품질·장면 전환 감도·최소 간격·일정 간격.
+- 프록시 ffmpeg 은 nice 10 으로 실행합니다(녹화 우선). h264_nvenc 는 프리뷰와 같은 NVENC 세션 한도를 나눠 쓰고, 남는 세션이 없으면 libx264.
+- 녹화 중에 켜면 지금 파일부터 시작하고, 이미 녹화된 부분은 `transfer_limit_mbps` 속도로 따라잡습니다. 카드에 `PROXY 인코딩 00:12:34 · 이미지 n장` 표시.
+
 ## 외부 제어
 
 [docs/CONTROL_API.md](docs/CONTROL_API.md) — HTTP REST / 단순 GET 제어 / Tally / OSC, Stream Deck(Companion) 및 ESP32 예제.

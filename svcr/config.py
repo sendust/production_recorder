@@ -18,6 +18,7 @@ import threading
 from typing import Any, Callable, Dict, List, Optional
 
 from .codecs import CODECS, PRORES_PROFILES
+from . import proxy as proxy_mod
 
 log = logging.getLogger("svcr.config")
 
@@ -75,6 +76,8 @@ DEFAULTS: Dict[str, Any] = {
     # file explorer favourites (lower pane): [{"name": "NAS", "path": "/mnt/nas"}]
     # copy_limit_mbps: explorer copy speed cap (0 = unlimited)
     "files": {"favorites": [], "copy_limit_mbps": 0},
+    # proxy encoder (per channel switch channels[].proxy): low-res H.264 + catalog JPEGs
+    "proxy": dict(proxy_mod.PROXY_DEFAULTS),
     "channels": [],
 }
 
@@ -94,6 +97,7 @@ CHANNEL_DEFAULTS: Dict[str, Any] = {
     "segment_enabled": True,
     "segment_minutes": 60,
     "fragmented": False,        # MP4/MOV only: fragmented file survives a crash
+    "proxy": False,             # MXF only: proxy encoder (see the "proxy" section)
     "preview_port": 0,
 }
 
@@ -138,6 +142,7 @@ def normalize(raw: dict) -> dict:
         ch["enabled"] = bool(ch["enabled"])
         ch["segment_enabled"] = bool(ch["segment_enabled"])
         ch["fragmented"] = bool(ch["fragmented"])
+        ch["proxy"] = bool(ch["proxy"])
         try:
             ch["audio_depth"] = int(ch["audio_depth"])
         except (TypeError, ValueError):
@@ -217,6 +222,8 @@ def normalize(raw: dict) -> dict:
             raise ValueError
     except (TypeError, ValueError):
         errors.append("files.copy_limit_mbps must be >= 0 (0 = unlimited)")
+
+    cfg["proxy"] = proxy_mod.validate(cfg["proxy"], errors)
 
     favs = []
     for idx, f in enumerate(cfg["files"].get("favorites") or []):

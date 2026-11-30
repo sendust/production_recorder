@@ -24,7 +24,8 @@ from typing import Optional
 
 from . import ntpstart
 from . import transfer as transfer_mod
-from .codecs import get_profile, transfer_ok
+from .codecs import CODECS, get_profile, transfer_ok
+from .proxy import ProxyEncoder
 from .ffcmd import PreviewPlan, build_command, dropframe_timecode, render_basename
 from .proc import FFmpegProcess
 
@@ -76,6 +77,8 @@ class Channel(threading.Thread):
         self.disk_free_gb: Optional[float] = None
         self.transfer: Optional[transfer_mod.TransferStrategy] = None
         self.xfer_limited = False   # transfer switched on mid-recording -> rate-limited catch-up
+        self.proxy: Optional[ProxyEncoder] = None   # low-res H.264 + catalog JPEGs (MXF only)
+        self._proxy_warned = ""
         self.pending_note = ""
         self.force_restart = ""     # e.g. stop+start queued together -> new file/session
         # real-time speed measured over a sliding window (ffmpeg's own speed= is a run average)
@@ -114,6 +117,7 @@ class Channel(threading.Thread):
                     break
                 self._reconcile()
                 self._watchdog()
+                self._proxy_sync()
                 failures = 0
             except Exception as e:
                 failures += 1
@@ -125,6 +129,8 @@ class Channel(threading.Thread):
         self._stop_proc("channel shutdown")
         if self.transfer:
             self.transfer.shutdown()
+        if self.proxy:
+            self.proxy.shutdown()
         self._set_state("STOPPED", "shutdown")
         self._build_snapshot()
 
@@ -188,6 +194,8 @@ class Channel(threading.Thread):
             self.xfer_limited = False
             if self.transfer:
                 self.transfer.clear_finished()   # previous session's transfer results
+            if self.proxy:
+                self.proxy.clear_finished()
             self.log.info("[%s] REC requested (%s)", self.name_, self.owner or "manual")
         if before["record"] and not self.want["record"]:
             self.log.info("[%s] STOP requested (%s)", self.name_, kw.get("source", "manual"))
@@ -524,12 +532,16 @@ class Channel(threading.Thread):
             self._transfer_open(path)
             if self.transfer:
                 self.transfer.segment_closed(path)
+        if self._proxy_open(path, late=False):
+            self.proxy.segment_closed(path)
 
     def _close_current_file(self) -> None:
         if not self.current_file:
             return
         if self.transfer:
             self.transfer.segment_closed(self.current_file)
+        if self.proxy:
+            self.proxy.segment_closed(self.current_file)
         try:
             size = os.path.getsize(self.current_file)
         except OSError:
@@ -567,6 +579,34 @@ class Channel(threading.Thread):
         limit = float(self.ctx.config.section("recording").get("transfer_limit_mbps", 300) or 0) \
             if self.xfer_limited else 0.0
         self.transfer.segment_opened(path, cfg["target_path"], limit)
+
+    # ================================================================ proxy encoder
+    def proxy_allowed(self) -> bool:
+        """Proxy encoding reads the MXF being recorded: MXF codecs only."""
+        return CODECS.get(self.cfg.get("codec", ""), {}).get("ext") == "mxf"
+
+    def _proxy_sync(self) -> None:
+        """Start the proxy of the file being recorded (also when switched on mid-file)."""
+        if self.current_file and self.mode == "record" and not (self.proxy and self.proxy.has(self.current_file)):
+            late = time.monotonic() - self.last_rollover > 10
+            self._proxy_open(self.current_file, late)
+
+    def _proxy_open(self, path: str, late: bool) -> bool:
+        cfg = self.ctx.config.channel(self.id) or self.cfg
+        if not cfg.get("proxy") or CODECS.get(cfg.get("codec", ""), {}).get("ext") != "mxf":
+            return False
+        root = self.ctx.config.section("proxy").get("path") or cfg.get("target_path")
+        if not root:
+            if self._proxy_warned != path:
+                self._proxy_warned = path
+                self.log.warning("[%s] proxy enabled but neither proxy.path nor target_path is set", self.name_)
+            return False
+        if self.proxy is None:
+            self.proxy = ProxyEncoder(self.name_, self.id, logging.getLogger(f"svcr.ch{self.id}.proxy"), self.ctx)
+        # switched on during a recording: catch up the recorded part at the transfer catch-up rate
+        limit = float(self.ctx.config.section("recording").get("transfer_limit_mbps", 300) or 0) if late else 0.0
+        self.proxy.segment_opened(path, root, limit)
+        return True
 
     # ================================================================ status
     SPEED_WINDOW = 5.0    # seconds of progress used for the real-time speed
@@ -677,6 +717,8 @@ class Channel(threading.Thread):
                 "paths": {k: f"{prefix}{self.id}_{k}" for k in ("v", "a12", "a34", "a56", "a78")},
             },
             "transfer_status": self.transfer.status() if self.transfer else None,
+            "proxy": bool(cfg.get("proxy")), "proxy_allowed": self.proxy_allowed(),
+            "proxy_status": self.proxy.status() if self.proxy else None,
             "alive": True,
         }
         with self._lock:

@@ -205,6 +205,19 @@ class Card {
         el("div", { class: "xfer" + (["waiting", "copying", "finalizing"].includes(j.state) ? " active" : "") },
           el("i", { style: `width:${j.pct}%` })));
     }
+    const ps = s.proxy_status;
+    if (s.proxy_allowed && (s.proxy || (ps && ps.active)) && ps && ps.jobs.length) {
+      const j = ps.jobs[ps.jobs.length - 1];
+      const run = ["waiting", "encoding", "finalizing"].includes(j.state);
+      const st = { waiting: "대기", encoding: "인코딩", finalizing: "마무리", done: "완료", error: "오류", stopped: "중단" }[j.state] || j.state;
+      this.xferEl.append(el("div", { class: "row muted", title: `프록시 → ${j.dir}\n인코더 ${j.encoder || "-"}${j.speed ? ` · speed ${j.speed}` : ""}` },
+        el("span", { class: "proxy-tag" + (j.state === "error" ? " bad" : run ? " on" : "") }, "PROXY"),
+        `${st} ${fmt.dur(j.out_sec)} · 이미지 ${j.images}장`,
+        j.limit_mbps && run ? el("span", { class: "xfer-lim", title: "녹화 중에 켠 프록시: 이미 녹화된 부분을 제한 속도로 따라잡는 중" }, `따라잡기 ${j.limit_mbps} Mbps`) : null,
+        j.error ? el("span", { style: "color:#ff6b6b" }, j.error) : null));
+    } else if (s.proxy && s.proxy_allowed && s.record) {
+      this.xferEl.append(el("div", { class: "row muted" }, el("span", { class: "proxy-tag" }, "PROXY"), "켜짐 (녹화 파일 대기)"));
+    }
     this.reasonEl.textContent = [s.reason, s.pending].filter(Boolean).join(" · ");
     // never overwrite what the operator is typing
     if (document.activeElement !== this.tagInput && !this.tagInput.classList.contains("dirty")) this.tagInput.value = s.tag || "";

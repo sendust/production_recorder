@@ -268,6 +268,9 @@ hr.chan-sep { border: 0; height: 2px; margin: 18px 0; background: linear-gradien
 
 /* ---------------- brighter secondary text ---------------- */
 .card .info .stats { color: #d3dae3; font-family: var(--mono); }
+.proxy-tag { font: 700 10px var(--mono); padding: 0 5px; border-radius: 4px; border: 1px solid var(--line); color: var(--muted); }
+.proxy-tag.on { color: #c58cff; border-color: #6a3f99; }
+.proxy-tag.bad { color: #ff6b6b; border-color: #6a2a2a; }
 .xfer-lim { color: var(--warn); font-weight: 600; }
 
 /* ---------------- settings: key / value rows ---------------- */
