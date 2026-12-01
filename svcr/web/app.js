@@ -202,8 +202,7 @@ class Card {
           `제한 ${j.limit_mbps} Mbps`) : null,
         j.error ? el("span", { style: "color:#ff6b6b" }, j.error) : null),
         // light sweep while the transfer is running (waiting for data / copying / finalizing)
-        el("div", { class: "xfer" + (["waiting", "copying", "finalizing"].includes(j.state) ? " active" : "") },
-          el("i", { style: `width:${j.pct}%` })));
+        xferBar(j.pct, ["waiting", "copying", "finalizing"].includes(j.state)));
     }
     const ps = s.proxy_status;
     if (s.proxy_allowed && (s.proxy || (ps && ps.active)) && ps && ps.jobs.length) {

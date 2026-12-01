@@ -277,6 +277,14 @@ def create_app(engine) -> FastAPI:
     def file_list(path: str):
         return _files(engine.files.list, path)
 
+    @app.get("/api/v1/files/search", tags=["files"])
+    def file_search(path: str, q: str = "", type: str = Query("", pattern="^(|dir|file|active)$"),
+                    ext: str = "", since: float = 0, limit: int = Query(1000, ge=1, le=5000)):
+        """Recursive name search below `path`: q = words (all must match, * ? wildcards),
+        type = dir|file|active, ext = mxf, since = epoch s. Entry `name` is relative to `path`.
+        Stops after `limit` matches or 5 s (`search.truncated`)."""
+        return _files(engine.files.search, path, q, type, ext, since, limit)
+
     @app.post("/api/v1/files/mkdir", tags=["files"])
     def file_mkdir(request: Request, body: dict = Body(...)):
         return {"path": _files(engine.files.mkdir, body.get("path", ""), body.get("name", ""),

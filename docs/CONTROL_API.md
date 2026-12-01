@@ -90,6 +90,7 @@ GET /api/v1/tally?format=json -> {"1":"REC","2":"MON","3":"STOP"}
 | 메서드 | 경로 | 설명 |
 |---|---|---|
 | GET/HEAD | `/api/v1/files/raw/<절대경로>` | 클립 스트리밍 (HTTP Range, 206). rec_path·즐겨찾기 안의 파일만. `?download=1` 이면 `Content-Disposition: attachment` (브라우저 다운로드, 감사 로그) |
+| GET | `/api/v1/files/search?path=<폴더>&q=<단어들>&type=dir\|file\|active&ext=mxf&since=<epoch>&limit=1000` | 하위 폴더까지 이름 검색. `q` 는 공백으로 나눈 단어 모두 일치(대소문자 무시, `*` `?` 와일드카드). 응답은 `files/list` 와 같은 모양이고 `name` 은 `path` 기준 상대 경로, `search` 에 `count`·`truncated`(1000건 / 5초 초과)·`dirs`·`elapsed` |
 | GET | `/api/v1/files/favorites` | 즐겨찾기 목록 `[{name, path, exists}]` |
 | PUT | `/api/v1/files/favorites` | 목록 통째로 교체 `[{"name": "NAS", "path": "/mnt/nas"}]` |
 | GET | `/api/v1/devices/decklink/formats?device=<이름>` | DeckLink 모델이 지원하는 입력 포맷 |

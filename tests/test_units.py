@@ -438,3 +438,49 @@ def test_proxy_encoder_follows_growing_mxf(tmp_path):
     assert st["h264"]["height"] == 180 and st["aac"]["channels"] == 2
     assert float(st["h264"]["start_time"]) == 0.0
     assert abs(float(info["format"]["duration"]) - 6.0) < 0.2
+
+
+def test_file_search_recursive_filters_and_confinement(tmp_path):
+    import time
+    from svcr.files import FileError, FileManager, name_matcher
+
+    root = tmp_path / "rec"
+    (root / "a" / "b").mkdir(parents=True)
+    (root / ".hid").mkdir()
+    for p in ("NEWS_0930.mxf", "a/news_1000.MXF", "a/b/sports.mov", "a/b/news_old.mxf", ".hid/news.mxf"):
+        (root / p).write_bytes(b"x")
+    old = time.time() - 3 * 86400
+    os.utime(root / "a/b/news_old.mxf", (old, old))
+    (root / "a" / "loop").symlink_to("/")          # never followed
+
+    class Cfg:
+        def get(self):
+            return {"channels": [{"name": "c1", "rec_path": str(root)}]}
+
+        def section(self, k):
+            return {"favorites": []}
+
+    class Eng:
+        config, copier = Cfg(), None
+
+        def channels_snapshot(self):
+            return []
+
+        def resolve_ids(self, ids):
+            return []
+
+    fm = FileManager(Eng())
+    names = lambda r: sorted(e["name"] for e in r["entries"])
+    assert names(fm.search(str(root), "news")) == ["NEWS_0930.mxf", "a/b/news_old.mxf", "a/news_1000.MXF"]
+    assert names(fm.search(str(root), "news 09")) == ["NEWS_0930.mxf"]
+    assert names(fm.search(str(root), "*.mov")) == ["a/b/sports.mov"]
+    assert names(fm.search(str(root), "", ext="mxf")) == ["NEWS_0930.mxf", "a/b/news_old.mxf", "a/news_1000.MXF"]
+    assert names(fm.search(str(root), "", kind="dir")) == ["a", "a/b"]
+    assert names(fm.search(str(root), "news", since=time.time() - 86400)) == ["NEWS_0930.mxf", "a/news_1000.MXF"]
+    assert names(fm.search(str(root / "a"), "news")) == ["b/news_old.mxf", "news_1000.MXF"]
+    r = fm.search(str(root), "", limit=2)
+    assert len(r["entries"]) == 2 and r["search"]["truncated"]
+    with pytest.raises(FileError):
+        fm.search("/etc", "passwd")
+    m = name_matcher("ch? *.mxf")
+    assert m("CH1.MXF") is False and name_matcher("ch* .mxf")("CH1_0930.mxf")

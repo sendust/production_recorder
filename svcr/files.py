@@ -26,6 +26,22 @@ RECORDING_WINDOW = 2.0   # seconds: mtime this recent => file is being recorded
 # metadata, so reading the first RDD9_SCAN bytes is enough even for a 100 GB file.
 RDD9_LABEL = re.compile(rb"\x06\x0e\x2b\x34\x04\x01\x01.\x04\x01\x02\x02\x01\x04\x03\x00", re.S)
 RDD9_SCAN = 256 * 1024
+SEARCH_LIMIT = 1000      # recursive search: max matches returned
+SEARCH_MAX_SEC = 5.0     # recursive search: time budget (NAS favourites can be huge)
+
+
+def name_matcher(q: str):
+    """Name filter shared with the explorer UI (files.js fxMatcher): words separated by
+    spaces must all match, case-insensitive; a word containing * or ? is a wildcard pattern
+    on the whole name ("*.mxf", "NEWS*"), otherwise a substring."""
+    import fnmatch
+    words = [w.lower() for w in (q or "").split()]
+    pats = [re.compile(fnmatch.translate(w)) if ("*" in w or "?" in w) else w for w in words]
+
+    def match(name: str) -> bool:
+        n = name.lower()
+        return all(p.match(n) if hasattr(p, "match") else p in n for p in pats)
+    return match
 
 
 class FileError(Exception):
@@ -138,13 +154,34 @@ class FileManager:
                     raise FileError(f"폴더 안에 녹화/전송 중인 파일이 있습니다: {os.path.basename(b)}", 409)
 
     # ------------------------------------------------------------------ list
+    def _entry(self, full: str, name: str, st: os.stat_result, is_dir: bool, busy: set,
+               copying: set, now: float) -> dict:
+        recording = (not is_dir) and full not in copying and \
+            (now - st.st_mtime < RECORDING_WINDOW or full in busy)
+        return {"name": name, "type": "dir" if is_dir else "file",
+                "size": 0 if is_dir else st.st_size, "mtime": st.st_mtime,
+                "recording": recording, "busy": full in busy, "copying": full in copying,
+                # finished XDCAM HD422 MXF: the explorer's "RDD9 변환" button
+                "rdd9": (not is_dir and not recording and full not in busy
+                         and self.rdd9_ok(full, st))}
+
+    def _state_sets(self) -> tuple:
+        copier = getattr(self.engine, "copier", None)
+        return self._busy_paths(), (copier.active_paths() if copier is not None else set())
+
+    @staticmethod
+    def _disk(real: str) -> Optional[dict]:
+        try:
+            u = shutil.disk_usage(real)
+            return {"free": u.free, "total": u.total}
+        except OSError:
+            return None
+
     def list(self, path: str) -> dict:
         real, root = self._resolve(path)
         if not os.path.isdir(real):
             raise FileError("폴더가 아닙니다")
-        busy = self._busy_paths()
-        copier = getattr(self.engine, "copier", None)
-        copying = copier.active_paths() if copier is not None else set()
+        busy, copying = self._state_sets()
         now = time.time()
         entries = []
         with os.scandir(real) as it:
@@ -155,23 +192,74 @@ class FileManager:
                     st = e.stat(follow_symlinks=False)
                 except OSError:
                     continue
-                is_dir = e.is_dir(follow_symlinks=False)
-                full = os.path.join(real, e.name)
-                recording = (not is_dir) and full not in copying and \
-                    (now - st.st_mtime < RECORDING_WINDOW or full in busy)
-                entries.append({"name": e.name, "type": "dir" if is_dir else "file",
-                                "size": 0 if is_dir else st.st_size, "mtime": st.st_mtime,
-                                "recording": recording, "busy": full in busy, "copying": full in copying,
-                                # finished XDCAM HD422 MXF: the explorer's "RDD9 변환" button
-                                "rdd9": (not is_dir and not recording and full not in busy
-                                         and self.rdd9_ok(full, st))})
-        try:
-            u = shutil.disk_usage(real)
-            disk = {"free": u.free, "total": u.total}
-        except OSError:
-            disk = None
+                entries.append(self._entry(os.path.join(real, e.name), e.name, st,
+                                           e.is_dir(follow_symlinks=False), busy, copying, now))
         return {"path": real, "root": root, "parent": None if real == root else os.path.dirname(real),
-                "entries": entries, "now": now, "disk": disk}
+                "entries": entries, "now": now, "disk": self._disk(real)}
+
+    # ------------------------------------------------------------------ search
+    def search(self, path: str, q: str = "", kind: str = "", ext: str = "", since: float = 0,
+               limit: int = SEARCH_LIMIT, max_sec: float = SEARCH_MAX_SEC) -> dict:
+        """Recursive name search below `path` (inside the roots). Same entry format as list(),
+        but `name` is the path relative to `path` ("2026-11-30/NEWS9.mxf"), so the explorer's
+        operations (path + "/" + name) work on results unchanged.
+        q: words separated by spaces, all must match (case-insensitive); a word with * or ?
+        is a wildcard pattern on the whole name, otherwise a substring.
+        kind: "" | "dir" | "file" | "active" (recording/transfer/copy). ext: "mxf" (files only).
+        since: only entries modified at or after this epoch time.
+        Symlinked folders are not followed (results stay inside the root); hidden names skipped.
+        Stops after `limit` matches or `max_sec` seconds -> truncated=True."""
+        real, root = self._resolve(path)
+        if not os.path.isdir(real):
+            raise FileError("폴더가 아닙니다")
+        match = name_matcher(q)
+        ext = ext.lower().lstrip(".")
+        busy, copying = self._state_sets()
+        now = t0 = time.time()
+        entries: List[dict] = []
+        stack, dirs_scanned, truncated = [real], 0, False
+        while stack and not truncated:
+            d = stack.pop()
+            dirs_scanned += 1
+            try:
+                it = os.scandir(d)
+            except OSError:
+                continue
+            with it:
+                for e in it:
+                    if e.name.startswith("."):
+                        continue
+                    try:
+                        is_dir = e.is_dir(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    full = os.path.join(d, e.name)
+                    if is_dir:
+                        stack.append(full)
+                    if not match(e.name) or (kind == "dir" and not is_dir) or (kind == "file" and is_dir) \
+                            or (ext and (is_dir or os.path.splitext(e.name)[1].lower() != "." + ext)):
+                        continue
+                    try:
+                        st = e.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if since and st.st_mtime < since:
+                        continue
+                    ent = self._entry(full, os.path.relpath(full, real), st, is_dir, busy, copying, now)
+                    if kind == "active" and not (ent["recording"] or ent["busy"] or ent["copying"]):
+                        continue
+                    entries.append(ent)
+                    if len(entries) >= limit:
+                        truncated = True
+                        break
+            if time.time() - t0 > max_sec:
+                truncated = truncated or bool(stack)
+                break
+        return {"path": real, "root": root, "parent": None if real == root else os.path.dirname(real),
+                "entries": entries, "now": now, "disk": self._disk(real),
+                "search": {"q": q, "kind": kind, "ext": ext, "since": since, "count": len(entries),
+                           "truncated": truncated, "dirs": dirs_scanned,
+                           "elapsed": round(time.time() - t0, 3)}}
 
     # ------------------------------------------------------------------ mutations
     def mkdir(self, path: str, name: str, client: str = "") -> str:

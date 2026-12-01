@@ -12,6 +12,10 @@
 // the SSE topic "filecopy". "⬇ 다운로드": selected files through the browser (one download each).
 // A clip that is still being recorded plays "open end" in mpv / VLC: the server keeps the
 // HTTP response open and sends the new data as the recording grows.
+// Filter row: name filter on the current list (words AND, * ? wildcards; same rule as the
+// server's files.name_matcher), type / extension and period selects. Enter or 🔍 searches
+// every sub-folder on the server (/api/v1/files/search); result names are paths relative to
+// the searched folder, so every operation (copy, RDD9, download, delete, ...) works on them.
 
 const FX_SORTS = [
   ["mtime_desc", "최근 수정 순"], ["mtime_asc", "오래된 순"], ["name_asc", "이름 ↑"], ["name_desc", "이름 ↓"],
@@ -25,6 +29,25 @@ function fxTime(t) {
   const d = new Date(t * 1000), p = n => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
+const FX_PERIODS = [["", "전체 기간"], ["today", "오늘"], ["24h", "24시간"], ["7d", "7일"], ["30d", "30일"]];
+const FX_COMMON_EXT = ["mxf", "mov", "mp4", "ts", "wav", "jpg"];
+
+// name filter: words separated by spaces must all match (case-insensitive); a word with * or ?
+// is a wildcard pattern on the whole name, otherwise a substring
+function fxMatcher(q) {
+  const words = (q || "").toLowerCase().split(/\s+/).filter(Boolean).map(w => /[*?]/.test(w)
+    ? new RegExp("^" + w.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$", "s")
+    : w);
+  return name => { const n = name.toLowerCase(); return words.every(w => typeof w === "string" ? n.includes(w) : w.test(n)); };
+}
+function fxSince(period) {
+  const now = Date.now() / 1000;
+  if (period === "today") { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime() / 1000; }
+  return { "24h": now - 86400, "7d": now - 7 * 86400, "30d": now - 30 * 86400 }[period] || 0;
+}
+function fxBase(rel) { return rel.split("/").pop(); }
+function fxDir(rel) { const i = rel.lastIndexOf("/"); return i < 0 ? "" : rel.slice(0, i); }
+
 function fxJoin(dir, name) { return (dir === "/" ? "" : dir) + "/" + name; }
 function fxRawUrl(path) {
   return `${location.origin}/api/v1/files/raw${path.split("/").map(encodeURIComponent).join("/")}`;
@@ -38,6 +61,9 @@ class FxPane {
     this.path = null; this.data = null; this.sel = new Set(); this.cursor = null;
     this.sort = lsGet(`${this.key}.sort`, lsGet("fx.sort", "mtime_desc"));
     this.favs = [];
+    this.filter = { text: "", kind: "", period: "" };
+    this.search = null;     // {q, kind, ext, since, label} while showing recursive search results
+    this.loadSeq = 0;
     this.build();
   }
 
@@ -74,6 +100,23 @@ class FxPane {
       this.favEdit = b("편집", () => this.editFav(this.currentFav()), "", "표시 이름 / 경로 변경"),
       this.favDel = b("제거", () => this.removeFav(), "", "즐겨찾기에서 제거 (폴더는 그대로)"),
     ] : [];
+    this.fText = el("input", { type: "search", class: "fx-ftext",
+      placeholder: "이름 필터 (공백=AND, * ? 와일드카드) · Enter = 하위 폴더까지 검색",
+      title: "입력하면 지금 목록을 바로 거름. Enter 또는 🔍: 이 폴더와 모든 하위 폴더에서 검색 (서버)\nEsc: 필터/검색 해제 · ↓: 목록으로\n예) news 0930   *.mxf   CH1_2026-11-30*" });
+    this.fText.addEventListener("input", () => { this.filter.text = this.fText.value; this.render(); });
+    this.fText.addEventListener("keydown", e => {
+      if (e.key === "Enter") { e.preventDefault(); this.runSearch(); }
+      else if (e.key === "Escape") { e.preventDefault(); this.clearFilter(); }
+      else if (e.key === "ArrowDown") { e.preventDefault(); this.wrap.focus(); if (!this.cursor && this.rows && this.rows[0]) { this.cursor = this.rows[0].name; this.mark(); } }
+    });
+    this.fKind = el("select", { title: "종류 / 확장자" });
+    this.fKind.onchange = () => { this.filter.kind = this.fKind.value; this.render(); };
+    this.fPeriod = el("select", { title: "수정 시각" }, ...FX_PERIODS.map(([v, l]) => el("option", { value: v }, l)));
+    this.fPeriod.onchange = () => { this.filter.period = this.fPeriod.value; this.render(); };
+    this.fSearch = b("🔍 하위 폴더 검색", () => this.runSearch(), "", "이 폴더와 모든 하위 폴더에서 이름/종류/기간 조건으로 검색 (Enter)");
+    this.fClear = b("✕ 해제", () => this.clearFilter(), "", "필터와 검색 해제 (Esc)");
+    this.fNote = el("span", { class: "fx-fnote" });
+    this.kindOptions([]);
     this.tbody = el("tbody");
     this.wrap = el("div", { class: "fx-wrap", tabindex: 0 },
       el("table", { class: "fx" }, el("thead", {}, el("tr", {}, el("th", { style: "width:24px" }, this.allChk),
@@ -106,6 +149,7 @@ class FxPane {
       el("div", { class: "row fx-tools" }, this.btn.up, this.btn.mkdir, this.btn.rename, this.btn.move,
         this.btn.del, this.btn.refresh, this.btn.url, this.btn.dl, this.btn.copy, this.btn.rdd9, el("span", { class: "grow" }),
         el("span", { class: "muted" }, "정렬"), this.sortSel),
+      el("div", { class: "row fx-filter" }, this.fText, this.fKind, this.fPeriod, this.fSearch, this.fClear, this.fNote),
       this.wrap);
     this.markSort();
   }
@@ -122,6 +166,64 @@ class FxPane {
     }
   }
   locked(e) { return e.recording || e.busy; }
+
+  // ---------------------------------------------------------------- filter / search
+  // type select: fixed kinds + the extensions present in the list (value "ext:mxf")
+  kindOptions(entries) {
+    const exts = new Set(FX_COMMON_EXT);
+    for (const e of entries) if (e.type === "file") { const m = /\.([^./]+)$/.exec(e.name); if (m) exts.add(m[1].toLowerCase()); }
+    const cur = this.filter.kind;
+    if (cur.startsWith("ext:")) exts.add(cur.slice(4));
+    const key = [...exts].sort().join(",");
+    if (key === this._kindKey) return;
+    this._kindKey = key;
+    this.fKind.replaceChildren(el("option", { value: "" }, "모든 종류"), el("option", { value: "dir" }, "폴더"),
+      el("option", { value: "file" }, "파일"), el("option", { value: "active" }, "녹화·전송·복사 중"),
+      ...[...exts].sort().map(x => el("option", { value: `ext:${x}` }, `.${x}`)));
+    this.fKind.value = cur;
+  }
+
+  filterActive() { return !!(this.filter.text.trim() || this.filter.kind || this.filter.period); }
+
+  passes(e) {
+    const f = this.filter, k = f.kind;
+    if (k === "dir" && e.type !== "dir") return false;
+    if (k === "file" && e.type !== "file") return false;
+    if (k === "active" && !(e.recording || e.busy || e.copying)) return false;
+    if (k.startsWith("ext:") && (e.type !== "file" || !e.name.toLowerCase().endsWith("." + k.slice(4)))) return false;
+    const since = fxSince(f.period);
+    if (since && e.mtime < since) return false;
+    return !f.text.trim() || this._match(fxBase(e.name));
+  }
+
+  async runSearch() {
+    if (!this.data && !this.path) return;
+    const f = this.filter, k = f.kind;
+    if (!f.text.trim() && !k && !f.period) { toast("검색할 이름, 종류 또는 기간을 정하세요", true); return this.fText.focus(); }
+    this.search = { q: f.text.trim(), kind: k.startsWith("ext:") ? "" : k, ext: k.startsWith("ext:") ? k.slice(4) : "",
+      since: fxSince(f.period), base: this.search ? this.search.base : this.path };
+    this.sel.clear(); this.cursor = null;
+    await this.load();
+    this.wrap.focus();
+  }
+
+  clearFilter() {
+    this.filter = { text: "", kind: "", period: "" };
+    this.fText.value = ""; this.fKind.value = ""; this.fPeriod.value = "";
+    if (this.search) { const base = this.search.base; this.search = null; this.open(base); }
+    else this.render();
+  }
+
+  // search result -> its folder, cursor on the item (filter cleared so it is visible)
+  async reveal(rel) {
+    const base = this.search ? this.search.base : this.path;
+    const dir = fxDir(rel), name = fxBase(rel);
+    this.search = null;
+    this.filter = { text: "", kind: "", period: "" };
+    this.fText.value = ""; this.fKind.value = ""; this.fPeriod.value = "";
+    await this.open(dir ? fxJoin(base, dir) : base);
+    this.cursor = name; this.mark(); this.scrollToCursor(); this.wrap.focus();
+  }
 
   // ---------------------------------------------------------------- roots / favourites
   async init() {
@@ -198,7 +300,11 @@ class FxPane {
   }
 
   async open(path) {
-    if (path !== this.path) { this.sel.clear(); this.cursor = null; }
+    if (this.search) this.search = null;
+    if (path !== this.path) {
+      this.sel.clear(); this.cursor = null;
+      if (this.filter.text) { this.filter.text = ""; this.fText.value = ""; }   // kind / period stay
+    }
     this.path = path; lsSet(`${this.key}.path`, path);
     await this.load();
   }
@@ -207,14 +313,27 @@ class FxPane {
 
   async load() {
     if (!this.path) return;
+    const seq = ++this.loadSeq;
     try {
-      this.data = await api("GET", `/api/v1/files/list?path=${encodeURIComponent(this.path)}`);
+      let d;
+      if (this.search) {
+        const s = this.search;
+        this.fNote.textContent = "검색 중…";
+        d = await api("GET", `/api/v1/files/search?path=${encodeURIComponent(s.base)}&q=${encodeURIComponent(s.q)}`
+          + `&type=${s.kind}&ext=${encodeURIComponent(s.ext)}&since=${s.since}`);
+      } else {
+        d = await api("GET", `/api/v1/files/list?path=${encodeURIComponent(this.path)}`);
+      }
+      if (seq !== this.loadSeq) return;       // a newer load (folder change / search) won
+      this.data = d;
       this.path = this.data.path;
       const names = new Set(this.data.entries.map(e => e.name));
       for (const n of [...this.sel]) if (!names.has(n)) this.sel.delete(n);
       if (this.cursor && !names.has(this.cursor)) this.cursor = null;
     } catch (e) {
+      if (seq !== this.loadSeq) return;
       this.data = null;
+      this.fNote.textContent = "";
       this.tbody.replaceChildren(el("tr", {}, el("td", { colspan: 5, class: "err" }, e.message)));
       return this.buttons();
     }
@@ -224,8 +343,9 @@ class FxPane {
   entries() {
     if (!this.data) return [];
     const [k, dir] = this.sort.split("_"), m = dir === "asc" ? 1 : -1;
-    const val = e => k === "name" ? e.name.toLowerCase() : e[k];
-    return [...this.data.entries].sort((a, b) => {
+    const val = e => k === "name" ? fxBase(e.name).toLowerCase() : e[k];
+    this._match = fxMatcher(this.filter.text);
+    return this.data.entries.filter(e => this.passes(e)).sort((a, b) => {
       if (a.type !== b.type) return a.type === "dir" ? -1 : 1;     // folders first
       return (val(a) > val(b) ? 1 : val(a) < val(b) ? -1 : 0) * m;
     });
@@ -239,21 +359,44 @@ class FxPane {
     const parts = [link(d.root, d.root)];
     let acc = d.root;
     for (const p of rel) { acc = fxJoin(acc, p); parts.push(" / ", link(p, acc)); }
+    if (d.search) parts.push(el("span", { class: "fx-sbadge" }, "🔍 하위 폴더 검색 결과"));
     this.crumb.replaceChildren(...parts);
-    const files = d.entries.filter(e => e.type === "file");
-    const recN = files.filter(e => e.recording).length;
-    this.info.textContent = `폴더 ${d.entries.length - files.length} · 파일 ${files.length} (${fmt.bytes(files.reduce((a, e) => a + e.size, 0))})`
-      + (recN ? ` · 녹화중 ${recN}` : "") + (d.disk ? ` · 여유 ${fmt.bytes(d.disk.free)}` : "");
-
+    this.kindOptions(d.entries);
     this.rows = this.entries();
+    // a selection hidden by the filter must not be copied / deleted unseen
+    const visible = new Set(this.rows.map(e => e.name));
+    for (const n of [...this.sel]) if (!visible.has(n)) this.sel.delete(n);
+    if (this.cursor && !visible.has(this.cursor)) this.cursor = null;
+    const shown = this.rows, files = shown.filter(e => e.type === "file");
+    const recN = files.filter(e => e.recording).length;
+    this.info.textContent = `폴더 ${shown.length - files.length} · 파일 ${files.length} (${fmt.bytes(files.reduce((a, e) => a + e.size, 0))})`
+      + (recN ? ` · 녹화중 ${recN}` : "") + (d.disk ? ` · 여유 ${fmt.bytes(d.disk.free)}` : "");
+    const fon = this.filterActive();
+    this.fText.classList.toggle("on", !!this.filter.text.trim());
+    this.fKind.classList.toggle("on", !!this.filter.kind);
+    this.fPeriod.classList.toggle("on", !!this.filter.period);
+    this.fClear.disabled = !fon && !d.search;
+    if (d.search) {
+      const s = d.search;
+      this.fNote.textContent = `검색 ${s.count}건${s.truncated ? " (일부만 — 조건을 좁히세요)" : ""} · 폴더 ${s.dirs}개 · ${s.elapsed}s`
+        + (shown.length !== d.entries.length ? ` · 표시 ${shown.length}` : "");
+      this.fNote.className = "fx-fnote" + (s.truncated ? " warn" : "");
+    } else {
+      this.fNote.textContent = fon ? `표시 ${shown.length} / ${d.entries.length}` : "";
+      this.fNote.className = "fx-fnote";
+    }
+
     const trs = this.rows.map(e => {
       const locked = this.locked(e);
       const full = fxJoin(d.path, e.name);
       const chk = el("input", { type: "checkbox", disabled: locked || null, checked: this.sel.has(e.name) || null });
       chk.onchange = () => { chk.checked ? this.sel.add(e.name) : this.sel.delete(e.name); this.cursor = e.name; this.mark(); };
+      const base = fxBase(e.name), sub = d.search ? fxDir(e.name) : "";
+      const where = sub || d.search ? el("a", { href: "#", class: "fx-where mono", title: "이 폴더로 이동 (더블클릭 / Enter 도 같음)",
+        onclick: ev => { ev.preventDefault(); this.reveal(e.name); } }, sub ? `${sub}/` : "./") : null;
       const name = e.type === "dir"
-        ? el("a", { href: "#", onclick: ev => { ev.preventDefault(); this.open(full); } }, "📁 " + e.name)
-        : el("span", {}, (e.recording ? "🔴 " : "🎞 ") + e.name);
+        ? el("span", {}, el("a", { href: "#", onclick: ev => { ev.preventDefault(); this.open(full); } }, "📁 " + base), where)
+        : el("span", {}, (e.recording ? "🔴 " : "🎞 ") + base, where);
       const tr = el("tr", {
         class: [e.recording ? "rec" : "", this.sel.has(e.name) ? "sel" : "", this.cursor === e.name ? "cur" : ""].join(" "),
         title: e.type === "file" ? `${e.name}\n끌어서 mpv / VLC 에 놓으면 재생 (HTTP 스트리밍)`
@@ -274,7 +417,7 @@ class FxPane {
         this.mark();   // update in place: rebuilding the row would cancel a drag / double-click
       });
       tr._chk = chk; tr._entry = e;
-      tr.addEventListener("dblclick", () => { if (e.type === "dir") this.open(full); });
+      tr.addEventListener("dblclick", () => { if (e.type === "dir") this.open(full); else if (d.search) this.reveal(e.name); });
       tr.addEventListener("dragstart", ev => {
         ev.dataTransfer.effectAllowed = "copyLink";
         if (e.type === "file") {
@@ -294,7 +437,8 @@ class FxPane {
     });
     this.trs = trs;
     this.tbody.replaceChildren(...trs);
-    if (!trs.length) this.tbody.append(el("tr", {}, el("td", { colspan: 5, class: "muted" }, "(비어 있음)")));
+    if (!trs.length) this.tbody.append(el("tr", {}, el("td", { colspan: 5, class: "muted" },
+      d.search ? "(검색 결과 없음)" : d.entries.length ? `(필터에 맞는 항목 없음 — 전체 ${d.entries.length}개)` : "(비어 있음)")));
     this.buttons();
   }
 
@@ -330,7 +474,7 @@ class FxPane {
     const dl = this.downloadTargets();
     this.btn.dl.disabled = !dl.length;
     this.btn.dl.textContent = dl.length > 1 ? `⬇ 다운로드 (${dl.length})` : "⬇ 다운로드";
-    const selectable = has ? this.data.entries.filter(e => !this.locked(e)).length : 0;
+    const selectable = has ? (this.rows || []).filter(e => !this.locked(e)).length : 0;
     this.allChk.checked = n > 0 && n === selectable;
   }
 
@@ -368,8 +512,13 @@ class FxPane {
         if (cur && !this.locked(cur)) { this.sel.has(cur.name) ? this.sel.delete(cur.name) : this.sel.add(cur.name); this.mark(); }
         if (cur) moveTo(i + 1);
         break;
-      case "Enter": if (cur && cur.type === "dir") this.open(fxJoin(this.data.path, cur.name)); break;
+      case "Enter":
+        if (cur && cur.type === "dir") this.open(fxJoin(this.data.path, cur.name));
+        else if (cur && this.data.search) this.reveal(cur.name);
+        break;
+      case "/": this.fText.focus(); this.fText.select(); break;
       case "Backspace": {
+        if (this.data.search) { this.clearFilter(); break; }
         const from = this.data.path.split("/").pop();
         if (this.data.parent) this.open(this.data.parent).then(() => { this.cursor = from; this.render(); this.scrollToCursor(); });
         break;
@@ -377,7 +526,10 @@ class FxPane {
       case "Delete": if (this.sel.size) this.del(); break;
       case "F2": if (this.sel.size === 1) this.rename(); break;
       case "F5": if (this.kind === "rec") this.copyDown(); break;
-      case "Escape": this.sel.clear(); this.mark(); break;
+      case "Escape":
+        if (this.sel.size) { this.sel.clear(); this.mark(); }
+        else if (this.filterActive() || this.data.search) this.clearFilter();
+        break;
       default:
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") { this.allChk.checked = true; this.allChk.onchange(); }
         else handled = false;
@@ -404,11 +556,12 @@ class FxPane {
 
   async rename() {
     const [old] = [...this.sel];
-    const name = prompt("새 이름", old);
-    if (!name || name === old) return this.wrap.focus();
+    const oldBase = fxBase(old), dir = fxDir(old);
+    const name = prompt("새 이름", oldBase);
+    if (!name || name === oldBase) return this.wrap.focus();
     try {
-      await api("POST", "/api/v1/files/rename", { path: fxJoin(this.path, old), new_name: name });
-      this.sel.clear(); this.cursor = name; await this.refreshAll(); toast(`이름 변경: ${old} → ${name}`);
+      await api("POST", "/api/v1/files/rename", { path: fxJoin(this.data.path, old), new_name: name });
+      this.sel.clear(); this.cursor = dir ? `${dir}/${name}` : name; await this.refreshAll(); toast(`이름 변경: ${oldBase} → ${name}`);
     } catch (e) { toast(e.message, true); }
     this.wrap.focus();
   }
@@ -594,7 +747,7 @@ function fxJobs(list) {
             if (j.state === "copying" && !confirm(`'${name}' ${rdd9 ? "변환" : "복사"}을 취소할까요? (작업 중이던 파일만 지워지고, 이미 끝난 파일은 남습니다)`)) return;
             api("POST", `/api/v1/files/copy/${j.id}/cancel`).catch(e => toast(e.message, true));
           } }, "취소") : null),
-        el("div", { class: "xfer" + (j.state === "copying" ? " active" : "") }, el("i", { style: `width:${j.state === "done" ? 100 : j.pct}%` })),
+        xferBar(j.state === "done" ? 100 : j.pct, j.state === "copying"),
         el("div", { class: "muted fx-jdetail" }, detail));
     }));
 }
@@ -646,7 +799,9 @@ function buildFileExplorer() {
     el("div", { class: "fx-help muted" },
       "목록 클릭 후 키보드: ↑↓ 이동 · Shift+↑↓ 범위 선택 · Space 선택 · Ctrl+클릭 여러 개 선택 · Enter 폴더 열기 · Backspace 상위 · Delete 삭제 · F2 이름 바꾸기 · F5 아래 창으로 복사 · Ctrl+A 전체 — " +
       "클립을 mpv / VLC 창으로 끌어다 놓으면 바로 재생 (HTTP 구간 탐색 지원, 녹화 중인 파일은 녹화되는 만큼 계속 재생) — " +
-      "제목 열을 클릭하면 정렬 (▲ 오름차순 / ▼ 내림차순)"));
+      "제목 열을 클릭하면 정렬 (▲ 오름차순 / ▼ 내림차순) — " +
+      "필터: 입력하면 지금 목록을 거름 (공백=AND, * ? 와일드카드), Enter/🔍 = 하위 폴더까지 검색, 목록에서 / = 필터 입력, Esc = 해제, " +
+      "검색 결과를 더블클릭/Enter 하면 그 폴더로 이동"));
 }
 
 function fxInit() {
@@ -661,6 +816,7 @@ function fxAutoRefresh(panel) {
   clearInterval(FX.timer);
   FX.timer = setInterval(() => {
     if (document.hidden || panel.classList.contains("collapsed") || document.querySelector(".modal-bg") || FX.dragging) return;
-    for (const p of FX.panes) if (p.data) p.load();
+    // search results are not re-run every 2 s (a recursive walk); 새로고침 re-runs them
+    for (const p of FX.panes) if (p.data && !p.search) p.load();
   }, 2000);
 }

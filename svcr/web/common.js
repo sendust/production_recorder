@@ -252,3 +252,16 @@ function clockPill(c, prefix = "CLK") {
     : `${c.label} ±${fmtMs(c.precision_ms)}`;
   return el("span", { class: `pill clk ${cls}`, title: clockTitle(c) }, `${prefix} ${val}`);
 }
+
+// progress bar (.xfer) with the light sweep while `active`. Cards and job lists rebuild their
+// DOM on every status update (about once a second while recording), which restarted the CSS
+// animation each time so the sweep never got past the left end. A negative delay taken from
+// the clock puts every new bar at the same phase, so the sweep runs on across rebuilds.
+// = .xfer.active > i::after animation-duration (4 s with prefers-reduced-motion)
+const XFER_SHINE_MS = () => matchMedia("(prefers-reduced-motion: reduce)").matches ? 4000 : 1400;
+function xferBar(pct, active) {
+  const bar = el("div", { class: "xfer" + (active ? " active" : "") },
+    el("i", { style: `width:${Math.max(0, Math.min(100, +pct || 0))}%` }));
+  if (active) bar.style.setProperty("--shine-delay", `-${Math.round(performance.now() % XFER_SHINE_MS())}ms`);
+  return bar;
+}
