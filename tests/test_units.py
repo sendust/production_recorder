@@ -484,3 +484,31 @@ def test_file_search_recursive_filters_and_confinement(tmp_path):
         fm.search("/etc", "passwd")
     m = name_matcher("ch? *.mxf")
     assert m("CH1.MXF") is False and name_matcher("ch* .mxf")("CH1_0930.mxf")
+
+
+def test_ntp_port_check_parsers():
+    from svcr import timesync as t
+    ufw = """Status: active
+Default: deny (incoming), allow (outgoing), deny (routed)
+
+To                         Action      From
+--                         ------      ----
+22/tcp                     ALLOW IN    Anywhere
+123/udp                    ALLOW IN    10.9.0.0/16
+1234/udp                   ALLOW IN    Anywhere
+"""
+    u = t.parse_ufw_status(ufw)
+    assert u["active"] and u["open"] is True and [r["to"] for r in u["rules"]] == ["123/udp"]
+    u = t.parse_ufw_status(ufw.replace("123/udp ", "5000/udp"))
+    assert u["open"] is False and not u["rules"]
+    assert t.parse_ufw_status(ufw.replace("deny (incoming)", "allow (incoming)").replace("123/udp ", "5000/udp"))["open"] is True
+    assert t.parse_ufw_status("Status: inactive\n")["open"] is None
+    assert t.parse_ufw_status(ufw.replace("123/udp ", "Anywhere"))["open"] is True   # host allowed on every port
+
+    ss = 'UNCONN 0 0 0.0.0.0:123 0.0.0.0:* users:(("chronyd",pid=5,fd=7))\nUNCONN 0 0 [::]:123 [::]:*\nUNCONN 0 0 127.0.0.1:1234 0.0.0.0:*'
+    assert t.parse_ss_udp(ss) == [{"addr": "0.0.0.0", "proc": "chronyd"}, {"addr": "::", "proc": ""}]
+
+    nft = "table inet filter {\n chain input {\n  type filter hook input priority filter; policy drop;\n  udp dport { 53, 123 } accept\n }\n}"
+    assert t.parse_nft_ruleset(nft) == {"filtering": True, "open": True}
+    assert t.parse_nft_ruleset(nft.replace("53, 123", "53, 1234"))["open"] is False
+    assert t.parse_nft_ruleset("") == {"filtering": False, "open": True}

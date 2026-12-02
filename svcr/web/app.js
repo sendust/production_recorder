@@ -60,7 +60,7 @@ class Card {
     this.ovl = el("div", { class: "ovl" }, "입력 확인 꺼짐");
     this.badge = el("span", { class: "badge" });
     this.meters = el("canvas", { class: "meters" });
-    this.fileEl = el("div", { class: "file" });
+    this.fileEl = marquee("file");      // long names (long tag) scroll like the target path
     this.targetEl = marquee("target");
     this.statsEl = el("div", { class: "stats" });
     this.xferEl = el("div");
@@ -69,7 +69,10 @@ class Card {
     // File name tag ({tag} token). Applies from the next recording/file the channel starts.
     this.tagInput = el("input", { type: "text", class: "grow", placeholder: "파일명 태그 (예: 12시 뉴스)", maxlength: 50 });
     this.tagBtn = el("button", { class: "small", onclick: () => this.applyTag() }, "태그 적용");
-    this.tagNote = el("span", { class: "muted", style: "font-size:11px" });
+    // "?" help instead of a text note, so the tag input gets the width: hover or click shows it
+    this.tagTip = el("span", { class: "tip" });
+    this.tagNote = el("button", { type: "button", class: "help", "aria-label": "태그 도움말",
+      onclick: e => { e.stopPropagation(); this.tagNote.classList.toggle("open"); } }, "?", this.tagTip);
     this.tagInput.addEventListener("input", () => this.markTagDirty());
     onEnter(this.tagInput, () => this.applyTag());
     this.tagInput.addEventListener("keydown", e => {
@@ -181,8 +184,8 @@ class Card {
     this.targetEl.classList.toggle("off", !(s.transfer && s.transfer_allowed));
     this.targetEl.classList.toggle("none", !s.target_path);
     const f = s.current_file ? s.current_file.split("/").pop() : (s.files[0] ? s.files[0].path.split("/").pop() : "");
-    this.fileEl.textContent = f ? (s.current_file ? "● " : "") + f : "-";
-    this.fileEl.title = s.current_file || "";
+    mqSet(this.fileEl, f ? (s.current_file ? "● " : "") + f : "-", s.current_file || "");
+    this.fileEl.classList.toggle("live", !!s.current_file);
     const p = s.progress || {};
     if (s.mode) {
       // real-time speed measured by the server over the last 5 s (ffmpeg's speed= is a run average)
@@ -227,8 +230,9 @@ class Card {
     // never overwrite what the operator is typing
     if (document.activeElement !== this.tagInput && !this.tagInput.classList.contains("dirty")) this.tagInput.value = s.tag || "";
     if (document.activeElement !== this.tagInput) this.markTagDirty();
-    this.tagNote.textContent = s.record && s.session_tag && s.session_tag !== s.tag
-      ? `현재 녹화: '${s.session_tag}'` : (s.record ? "변경은 다음 녹화부터" : "");
+    const diff = s.record && s.session_tag && s.session_tag !== s.tag;
+    this.tagTip.textContent = "변경은 다음 녹화부터" + (diff ? `\n현재 녹화: '${s.session_tag}'` : "");
+    this.tagNote.classList.toggle("warn", !!diff);
     // A new ffmpeg (monitor <-> record, auto restart) is a new stream: the old WebRTC session
     // would only notice via ICE timeout (~20 s frozen frame), so reconnect as soon as the pid
     // changes and the new process delivers frames.
@@ -402,6 +406,8 @@ async function openLog(id, snap) {
   } catch (e) { pre.textContent = e.message; }
   return m;
 }
+
+document.addEventListener("click", () => document.querySelectorAll(".help.open").forEach(h => h.classList.remove("open")));
 
 // ------------------------------------------------------------------ scheduler card
 const DAYS = ["월", "화", "수", "목", "금", "토", "일"];

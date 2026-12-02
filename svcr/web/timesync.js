@@ -163,11 +163,44 @@ function renderServerEdit() {
         "그중 하나(Reference ID 가 가장 작은 호스트)만 기준이 되고 나머지는 그 호스트를 따름")),
     el("div", { class: "muted", style: "margin-top:6px" },
       `저장 위치: ${ST.paths.server || "(confdir 없음)"}. 서버 역할을 바꾸면 chrony 를 재시작합니다 (시계는 점프하지 않음, 소스 재동기에 수 초).`),
+    el("div", { id: "srvPort", class: "portchk" }),
     el("div", { id: "srvStats", style: "margin-top:10px" }));
   renderServerStats();
 }
 
+// UDP 123: is chronyd bound to it, and does the firewall let other hosts in
+function renderPort() {
+  const box = document.getElementById("srvPort");
+  const pc = ST && ST.server && ST.server.port;
+  if (!box) return;
+  if (!pc || pc.port === undefined) { box.replaceChildren(el("div", { class: "muted" }, "UDP 123 포트 상태: 확인 중… (서버 재시작 후 표시)")); return; }
+  const want = !!(ST.settings.server && ST.settings.server.enabled);
+  const fw = pc.firewall || {};
+  const pill = (cls, text, title) => el("span", { class: `pill ${cls}`, title: title || "" }, text);
+  const binds = pc.binds.map(b => `${b.proc || "?"} ${b.addr.includes(":") ? `[${b.addr}]` : b.addr}:${pc.port}`).join(", ");
+  const listen = pc.listening
+    ? pill("ok", `● 수신 대기 중`, binds)
+    : pill(want ? "bad" : "off", want ? "● 수신 안 함" : "○ 수신 안 함 (서버 역할 꺼짐)",
+        want ? "NTP 서버 역할이 켜져 있는데 UDP 123 에 바인드된 소켓이 없음 - chrony 재시작/로그 확인" : "");
+  const fwPill = fw.open === true ? pill("ok", "● 방화벽 열림")
+    : fw.open === false ? pill("bad", "● 방화벽 차단")
+    : pill("warn", "? 방화벽 확인 불가");
+  const ok = pc.listening && fw.open === true;
+  box.replaceChildren(...[
+    el("div", { class: "portrow" },
+      el("b", {}, `UDP ${pc.port} 포트`),
+      listen, fwPill,
+      el("span", { class: "pill " + (ok ? "ok" : want ? "bad" : "off") },
+        ok ? "✔ 다른 호스트에서 접속 가능" : want ? "✖ 다른 호스트에서 접속 불가" : "— 사용 안 함")),
+    el("div", { class: "muted mono", style: "font-size:12px" },
+      [fw.tool ? `${fw.tool}: ${fw.detail}` : fw.detail, binds ? `소켓: ${binds}` : ""].filter(Boolean).join(" · ")),
+    fw.rules && fw.rules.length ? el("div", { class: "muted mono", style: "font-size:12px" },
+      "규칙: " + fw.rules.map(r => `${r.to} ${r.action} ${r.frm}`).join(" | ")) : null,
+    fw.open === false && fw.hint ? el("div", { class: "mono", style: "font-size:12px;color:var(--warn)" }, `열기: ${fw.hint}`) : null].filter(Boolean));
+}
+
 function renderServerStats() {
+  renderPort();
   const box = document.getElementById("srvStats");
   if (!box || !ST) return;
   const sv = ST.server;

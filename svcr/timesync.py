@@ -115,6 +115,135 @@ def parse_clients(text: str) -> List[dict]:
     return out
 
 
+# ------------------------------------------------------------------ NTP port (UDP 123) check
+NTP_PORT = 123
+
+
+def parse_ss_udp(text: str, port: int = NTP_PORT) -> List[dict]:
+    """`ss -H -ulnp` lines -> sockets bound to `port` ({addr, proc}). proc needs root."""
+    out = []
+    for line in text.splitlines():
+        p = line.split()
+        if len(p) < 4:
+            continue
+        local = p[3]
+        addr, _, prt = local.rpartition(":")
+        if prt != str(port):
+            continue
+        m = re.search(r'users:\(\("([^"]+)"', line)
+        out.append({"addr": addr.strip("[]") or "*", "proc": m.group(1) if m else ""})
+    return out
+
+
+def _port_hit(text: str, port: int) -> bool:
+    return bool(re.search(rf"(?<![\d.:/-]){port}(/udp)?(?![\d.])", text)) or (port == 123 and re.search(r"\bntp\b", text, re.I))
+
+
+def parse_ufw_status(text: str, port: int = NTP_PORT) -> dict:
+    """`ufw status verbose` -> {active, default_in, rules: [{to, action, frm}], open}"""
+    active = bool(re.search(r"^Status:\s*active", text, re.M))
+    m = re.search(r"^Default:\s*(\w+)\s*\(incoming\)", text, re.M)
+    default_in = m.group(1).lower() if m else ""
+    rules = []
+    for line in text.splitlines():
+        m = re.match(r"^(\S.*?)\s{2,}(ALLOW|DENY|REJECT|LIMIT)(?: IN)?\s{2,}(.*?)\s*$", line)
+        if not m or m.group(1).startswith(("To", "--")):
+            continue
+        to = m.group(1).strip()
+        any_port = to.split()[0] == "Anywhere"          # "Anywhere ALLOW IN 10.0.0.5": every port
+        if "/tcp" in to or not (any_port or _port_hit(to, port)):
+            continue
+        rules.append({"to": to, "action": m.group(2), "frm": m.group(3)})
+    allowed = [r for r in rules if r["action"] in ("ALLOW", "LIMIT")]
+    if not active:
+        state = None
+    elif allowed:
+        state = True
+    elif any(r["action"] in ("DENY", "REJECT") for r in rules):
+        state = False
+    else:
+        state = default_in == "allow"
+    return {"active": active, "default_in": default_in, "rules": rules, "open": state}
+
+
+def parse_nft_ruleset(text: str, port: int = NTP_PORT) -> dict:
+    """`nft list ruleset` -> {filtering, open}: filtering = an input-hook chain that drops by
+    policy or has drop/reject rules; open = no filtering, or an accept rule for the port."""
+    filtering, accept = False, False
+    chain, hook_in = [], False
+    for line in text.splitlines():
+        t = line.strip()
+        if t.startswith("chain "):
+            chain, hook_in = [], False
+            continue
+        if "hook input" in t:
+            hook_in = True
+            if "policy drop" in t:
+                filtering = True
+            continue
+        if hook_in:
+            if re.search(r"\b(drop|reject)\b", t):
+                filtering = True
+            if "accept" in t and re.search(rf"(udp|th) dport (\{{[^}}]*\b{port}\b[^}}]*\}}|{port}\b|ntp\b)", t):
+                accept = True
+    return {"filtering": filtering, "open": True if (not filtering or accept) else False}
+
+
+def port_check(run: Callable[..., subprocess.CompletedProcess], port: int = NTP_PORT) -> dict:
+    """Is UDP `port` usable from other hosts: a socket bound to it + what the firewall does."""
+    import shutil
+
+    def sh(*args: str) -> Optional[subprocess.CompletedProcess]:
+        try:
+            return run(list(args), timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+
+    res: dict = {"port": port, "listening": False, "binds": [], "firewall": {}}
+    r = sh("ss", "-H", "-ulnp", f"sport = :{port}")
+    if r is not None and r.returncode == 0:
+        res["binds"] = parse_ss_udp(r.stdout, port)
+        res["listening"] = bool(res["binds"])
+    fw = {"tool": "", "active": False, "open": None, "detail": "", "rules": [], "hint": ""}
+    if shutil.which("ufw"):
+        r = sh("ufw", "status", "verbose")
+        if r is None or r.returncode != 0:
+            fw.update(tool="ufw", detail="ufw 상태 확인 실패 (root 필요)")
+            res["firewall"] = fw
+            return res
+        u = parse_ufw_status(r.stdout, port)
+        if u["active"]:
+            fw.update(tool="ufw", active=True, open=u["open"], rules=u["rules"],
+                      detail=f"ufw 활성 · 기본 수신 정책 {u['default_in'] or '?'}",
+                      hint="" if u["open"] else f"sudo ufw allow {port}/udp  (대역 제한: sudo ufw allow from 10.0.0.0/24 to any port {port} proto udp)")
+            res["firewall"] = fw
+            return res
+    if shutil.which("firewall-cmd"):
+        r = sh("firewall-cmd", "--state")
+        if r is not None and r.returncode == 0 and "running" in r.stdout:
+            sv = sh("firewall-cmd", "--list-services")
+            pt = sh("firewall-cmd", "--list-ports")
+            txt = f"{sv.stdout if sv else ''} {pt.stdout if pt else ''}"
+            ok = bool(re.search(r"\bntp\b", txt)) or f"{port}/udp" in txt
+            fw.update(tool="firewalld", active=True, open=ok, detail=f"firewalld 실행 중 · {txt.strip() or '허용 없음'}",
+                      hint="" if ok else "sudo firewall-cmd --permanent --add-service=ntp && sudo firewall-cmd --reload")
+            res["firewall"] = fw
+            return res
+    if shutil.which("nft"):
+        r = sh("nft", "list", "ruleset")
+        if r is None or r.returncode != 0:
+            fw.update(tool="nftables", detail="방화벽 규칙 확인 실패 (root 필요)")
+        else:
+            n = parse_nft_ruleset(r.stdout, port)
+            fw.update(tool="nftables", active=n["filtering"], open=n["open"],
+                      detail="입력 필터 규칙 있음" if n["filtering"] else "방화벽 없음 (입력 필터 규칙 없음)",
+                      hint="" if n["open"] else f"nftables 입력 체인에 udp dport {port} accept 추가 필요")
+    else:
+        fw.update(detail="방화벽 도구 없음")
+    res["firewall"] = fw
+    return res
+
+
 def summarize(tracking: Optional[dict], sources: List[dict], stats: Dict[str, dict],
               running: bool, now: Optional[float] = None) -> dict:
     """Compact clock quality used by the main page, gang hosts and the timesync page."""
@@ -322,6 +451,8 @@ class TimeSync(threading.Thread):
         self._lock = threading.Lock()
         self.summary: dict = summarize(None, [], {}, False)
         self.raw: dict = {"tracking": None, "sources": [], "stats": {}, "running": False}
+        self._port: dict = {}
+        self._port_t = -1e9
 
     # -------------------------------------------------- polling
     def stop(self) -> None:
@@ -550,6 +681,10 @@ class TimeSync(threading.Thread):
                         "timezone": kv.get("Timezone", "")}
         except (OSError, subprocess.TimeoutExpired):
             pass
+        # UDP 123: bound socket + firewall, cached (subprocesses; the page polls every 3 s)
+        if time.monotonic() - self._port_t > 10:
+            self._port, self._port_t = port_check(self._run), time.monotonic()
+        server["port"] = self._port
         return {"summary": self.summary, "tracking": raw["tracking"], "sources": srcs, "server": server,
                 "timedatectl": sync, "settings": settings, "other_sources": others, "names": names,
                 "paths": self.paths(), "can_write": self.can_write(), "grades": GRADES,
