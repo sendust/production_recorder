@@ -63,6 +63,9 @@ function tile(h, c) {
     TILES.set(k, t);
   }
   t.seen = true;
+  // persistent marquee: rebuilt tile bodies re-use it, so the scroll is not restarted
+  if (!t.target) t.target = marquee("gtarget");
+  mqSet(t.target, `→ ${c.target_path || "-"}`, `target: ${c.target_path || "미지정"}`);
   t.node.className = `tile ${c.state}${SEL.has(k) ? " sel" : ""}`;
   t.body.replaceChildren(...[
     el("div", { class: "nm" }, el("input", { type: "checkbox", checked: SEL.has(k) || null }), c.name,
@@ -75,8 +78,7 @@ function tile(h, c) {
     el("div", { style: "font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap",
       title: c.tag || "" }, "태그: ", el("b", {}, c.tag || "-"),
       rec && c.session_tag && c.session_tag !== c.tag ? el("span", { class: "muted" }, ` (녹화: ${c.session_tag})`) : null),
-    el("div", { class: "muted mono", style: "font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap",
-      title: c.target_path || "" }, `→ ${c.target_path || "-"}`),
+    t.target,
     c.reason ? el("div", { style: "font-size:11px;color:var(--warn)" }, c.reason) : null].filter(Boolean));
   // live view below the status (same width, only taller); appended once, never moved
   if (LIVE_ON) {

@@ -265,3 +265,42 @@ function xferBar(pct, active) {
   if (active) bar.style.setProperty("--shine-delay", `-${Math.round(performance.now() % XFER_SHINE_MS())}ms`);
   return bar;
 }
+
+// Marquee: a one-line text that is wider than its box scrolls right-to-left now and then so
+// the whole string can be read (target paths on the channel cards / gang tiles).
+// marquee() returns a persistent node; set its text with mqSet(): the animation is only
+// (re)computed when the text or the box width changes, so status updates don't restart it.
+// Cycle: hold at the start, scroll to the end, hold, snap back (see @keyframes mq-scroll).
+const MQ_RO = typeof ResizeObserver === "function" ? new ResizeObserver(es => es.forEach(e => mqFit(e.target))) : null;
+function marquee(cls) {
+  const box = el("div", { class: "mq " + (cls || "") }, el("span", { class: "mq-in" }));
+  if (MQ_RO) MQ_RO.observe(box);
+  return box;
+}
+function mqSet(box, text, title) {
+  const inner = box.firstChild;
+  if (title !== undefined) box.title = title;
+  if (inner.textContent !== text) { inner.textContent = text; mqFit(box); }
+  mqPhase(box);
+}
+// the scroll phase follows the page clock: a node that is re-inserted (gang tiles rebuild their
+// content on every update, which restarts CSS animations) continues where it was
+function mqPhase(box) {
+  if (box._dur) box.style.setProperty("--mq-delay", `-${Math.round(performance.now() % box._dur)}ms`);
+}
+function mqFit(box) {
+  const inner = box.firstChild;
+  const dist = inner.scrollWidth - box.clientWidth;
+  if (!box.isConnected || box.clientWidth === 0 || dist <= 2) {
+    box.classList.remove("run"); box._mq = 0; box._dur = 0; return;
+  }
+  if (box._mq === dist) return;                         // same layout: keep the running animation
+  box._mq = dist;
+  const scroll = Math.max(2, dist / 45);                 // ~45 px/s
+  const total = scroll / 0.55 + 0.4;                     // scroll is 55 % of the cycle (20 %..75 %)
+  box.style.setProperty("--mq-dist", `-${dist + 4}px`);
+  box._dur = Math.round(total * 1000);
+  box.style.setProperty("--mq-dur", `${box._dur}ms`);
+  mqPhase(box);
+  box.classList.add("run");
+}

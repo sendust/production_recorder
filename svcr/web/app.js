@@ -61,6 +61,7 @@ class Card {
     this.badge = el("span", { class: "badge" });
     this.meters = el("canvas", { class: "meters" });
     this.fileEl = el("div", { class: "file" });
+    this.targetEl = marquee("target");
     this.statsEl = el("div", { class: "stats" });
     this.xferEl = el("div");
     this.reasonEl = el("div", { class: "reason" });
@@ -85,7 +86,8 @@ class Card {
       el("div", { class: "hd" }, this.stateEl, this.nameEl, el("span", { class: "id" }, `#${snap.id}`), this.devEl, this.srcEl, this.wdEl, this.timeEl),
       el("div", { class: "media" }, el("div", { class: "vid" }, this.video, this.ovl, this.badge),
         el("div", { class: "mwrap" }, this.meters)),
-      el("div", { class: "info" }, this.fileEl, this.statsEl, this.xferEl),
+      el("div", { class: "info" }, this.fileEl,
+        el("div", { class: "trow" }, el("span", { class: "tlbl" }, "TARGET"), this.targetEl), this.statsEl, this.xferEl),
       el("div", { class: "tagrow" }, this.tagInput, this.tagBtn, this.tagNote),
       this.reasonEl,
       el("div", { class: "ctrl" }, this.recBtn, this.stopBtn, this.monChk.label, this.testChk.label,
@@ -174,6 +176,10 @@ class Card {
       : `→ ${s.target_path || "(target 미지정)"}` + (xferLocked ? "\n녹화 중에는 전송을 끌 수 없습니다 (녹화 정지 후 변경)"
         : s.record ? "\n녹화 중에 켜면 이미 녹화된 부분은 속도 제한을 걸고 전송" : "");
 
+    mqSet(this.targetEl, s.target_path || "(target 미지정)",
+      `전송 경로 (target): ${s.target_path || "미지정"}` + (!s.transfer_allowed ? "\n이 코덱은 전송 불가" : s.transfer ? "\n전송 ON" : "\n전송 OFF"));
+    this.targetEl.classList.toggle("off", !(s.transfer && s.transfer_allowed));
+    this.targetEl.classList.toggle("none", !s.target_path);
     const f = s.current_file ? s.current_file.split("/").pop() : (s.files[0] ? s.files[0].path.split("/").pop() : "");
     this.fileEl.textContent = f ? (s.current_file ? "● " : "") + f : "-";
     this.fileEl.title = s.current_file || "";
