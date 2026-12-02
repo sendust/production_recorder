@@ -83,7 +83,7 @@ class Card {
     this.xferChk = this.check("전송", v => this.act(v ? "transfer_on" : "transfer_off"));
 
     this.node = el("div", { class: "card" },
-      el("div", { class: "hd" }, this.stateEl, this.nameEl, el("span", { class: "id" }, `#${snap.id}`), this.devEl, this.srcEl, this.wdEl, this.timeEl),
+      el("div", { class: "hd" }, this.stateEl, this.nameEl, el("span", { class: "id" }, `#${snap.id}`), this.devEl, this.wdEl, this.timeEl),
       el("div", { class: "media" }, el("div", { class: "vid" }, this.video, this.ovl, this.badge),
         el("div", { class: "mwrap" }, this.meters)),
       el("div", { class: "info" }, this.fileEl,
@@ -92,7 +92,7 @@ class Card {
       this.reasonEl,
       el("div", { class: "ctrl" }, this.recBtn, this.stopBtn, this.monChk.label, this.testChk.label,
         this.xferChk.label, el("span", { class: "grow" }),
-        el("button", { class: "small", onclick: () => openLog(this.id, this.snap) }, "로그")));
+        el("button", { class: "small", onclick: () => openLog(this.id, this.snap) }, "로그"), this.srcEl));
   }
 
   check(text, fn) {

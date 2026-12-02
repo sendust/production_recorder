@@ -177,7 +177,8 @@ class SysMonitor(threading.Thread):
             g = groups.setdefault(key, {"paths": [], "roles": set(), "ok": d.get("ok"),
                                         "stale": time.time() - d.get("ts", 0) > self.disk_interval * 3 + 5,
                                         "free": d.get("free", 0), "total": d.get("total", 0),
-                                        "error": d.get("error", ""), "rec_now": [], "all": []})
+                                        "error": d.get("error", ""), "rec_now": [], "all": [],
+                                        "rec_paths": [], "target_paths": []})
             g["paths"].append(p)
         for c in chans:
             s = snaps.get(c["id"], {})
@@ -186,11 +187,15 @@ class SysMonitor(threading.Thread):
             for key, g in groups.items():
                 if c["rec_path"] in g["paths"]:
                     g["roles"].add("rec")
+                    if c["rec_path"] not in g["rec_paths"]:
+                        g["rec_paths"].append(c["rec_path"])
                     g["all"].append(mbps)
                     if recording:
                         g["rec_now"].append((c["name"], s.get("codec"), mbps))
                 if c["target_path"] and c["target_path"] in g["paths"] and s.get("transfer_allowed"):
                     g["roles"].add("target")
+                    if c["target_path"] not in g["target_paths"]:
+                        g["target_paths"].append(c["target_path"])
                     if s.get("transfer"):
                         g["all"].append(mbps)
                         if recording:
@@ -200,7 +205,8 @@ class SysMonitor(threading.Thread):
             rate_now = sum(m for _, _, m in g["rec_now"])
             rate_all = sum(g["all"])
             out.append({
-                "paths": g["paths"], "roles": sorted(g["roles"]), "ok": g["ok"], "stale": g["stale"],
+                "paths": g["paths"], "roles": sorted(g["roles"]), "ok": g["ok"],
+                "rec_paths": sorted(g["rec_paths"]), "target_paths": sorted(g["target_paths"]), "stale": g["stale"],
                 "error": g["error"], "free": g["free"], "total": g["total"],
                 "recording": [{"name": n, "codec": c, "mbps": m} for n, c, m in g["rec_now"]],
                 "rate_mbps": rate_now,

@@ -289,8 +289,26 @@ table.fx tr[draggable] { cursor: grab; }
 .wstat { font-size: 12px; padding: 4px 8px; border-radius: 5px; background: var(--panel2); }
 .wstat.ok { color: var(--ok); border: 1px solid #1f5a37; }
 .wstat.bad { color: #ff6b6b; border: 1px solid #6a2a2a; }
-.mini .dlabel { display: inline-flex; gap: 4px; align-items: center; max-width: 380px; min-width: 0; }
-.mini .dlabel .dpath { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+/* gang host: REC / TARGET path slots (rotating when a host has several paths) */
+.pslots { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 6px; margin-top: 6px; }
+.pslot { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; padding: 4px 8px;
+  border: 1px solid var(--line); border-left-width: 3px; border-radius: 5px; background: var(--panel2); }
+.pslot.rec { border-left-color: #c0303a; }
+.pslot.target { border-left-color: #3d8bfd; }
+.pslot .role { flex: none; }
+.pslot .pcnt { flex: none; min-width: 26px; font-size: 11px; color: var(--muted); text-align: center; }
+/* the path area is about one channel tile wide: longer paths scroll */
+.pslot .mq.ppath { flex: 1 1 238px; max-width: 238px; font: 12px var(--mono); color: var(--text); }
+.pslot.empty .mq.ppath { color: var(--muted); font-style: italic; }
+.pslot .mb { display: inline-flex; align-items: center; gap: 5px; flex: none; margin-left: auto; white-space: nowrap; }
+.pslot .mb i { display: inline-block; width: 70px; height: 8px; background: var(--field); border: 1px solid var(--line);
+  border-radius: 4px; overflow: hidden; position: relative; }
+.pslot .mb i > u { position: absolute; inset: 0 auto 0 0; background: var(--accent); }
+.pslot.empty .mb { display: none; }
+.pslot.swap .mq.ppath { animation: pslot-in .45s ease-out; }
+@keyframes pslot-in { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .pslot.swap .mq.ppath { animation: none; } }
+.card .ctrl .srcbadge { max-width: 150px; flex: 0 1 auto; }
 .role { font: 700 10px var(--mono); padding: 0 5px; border-radius: 3px; }
 .role.rec { background: #5a1418; color: #ffb3b3; }
 .role.target { background: #1d3a5f; color: #a9d1ff; }
@@ -421,3 +439,19 @@ button.rdd9btn:not(:disabled) { border-color: #e0a13a; color: #ffd98a; }
 .card .info .mq.target.off { color: var(--muted); }
 .card .info .mq.target.none { color: var(--warn); }
 .tile .mq.gtarget { font: 11px var(--mono); color: var(--muted); }
+
+/* recording channel (main card + gang tile): red border with a light running clockwise around it.
+   The border is a conic gradient behind a transparent border; --rec-ang turns it. */
+@property --rec-ang { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+@keyframes rec-spin { to { --rec-ang: 360deg; } }
+.card.RECORDING:not(.wdwarn), .tile.RECORDING {
+  border-color: transparent;
+  background: linear-gradient(var(--rec-fill), var(--rec-fill)) padding-box,
+    conic-gradient(from var(--rec-ang), #6a1218 0%, var(--rec) 30%, #ffc2c5 48%, #6a1218 50%,
+      var(--rec) 80%, #ffc2c5 98%, #6a1218 100%) border-box;
+  animation: rec-spin 2.4s linear infinite;
+}
+.card.RECORDING { --rec-fill: var(--panel); }
+.tile.RECORDING { --rec-fill: var(--panel2); }
+/* no prefers-reduced-motion opt-out: it is a status indicator, and Windows reports "reduce" whenever
+   animation effects are off (common on control-room PCs and over Remote Desktop) */

@@ -392,6 +392,7 @@ class Engine:
                 "sys": {"cpu": sysi.get("cpu"), "mem": sysi.get("mem"), "clock": self.timesync.summary,
                         "gpus": [{"util": g.get("util"), "enc": g.get("enc")} for g in (sysi.get("gpus") or [])],
                         "disks": [{"paths": d["paths"], "roles": d.get("roles", []), "free": d["free"],
+                                   "rec_paths": d.get("rec_paths", []), "target_paths": d.get("target_paths", []),
                                    "total": d["total"], "est_sec": d["est_sec"], "ok": d.get("ok")}
                                   for d in (sysi.get("disks") or [])]}}
 

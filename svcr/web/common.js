@@ -285,8 +285,15 @@ function mqSet(box, text, title) {
 }
 // the scroll phase follows the page clock: a node that is re-inserted (gang tiles rebuild their
 // content on every update, which restarts CSS animations) continues where it was
+// box._t0 (optional) starts the cycle at that moment instead of on the page clock.
+// The delay alone only places an animation that is created afterwards (node inserted, class
+// "run" added); a running one would add it to the time it has already run, so it is rewound to
+// 0 and the delay alone gives the phase.
 function mqPhase(box) {
-  if (box._dur) box.style.setProperty("--mq-delay", `-${Math.round(performance.now() % box._dur)}ms`);
+  if (!box._dur) return;
+  box.style.setProperty("--mq-delay", `-${Math.round((performance.now() - (box._t0 || 0)) % box._dur)}ms`);
+  const inner = box.firstChild;
+  if (inner.getAnimations) for (const a of inner.getAnimations()) a.currentTime = 0;
 }
 function mqFit(box) {
   const inner = box.firstChild;

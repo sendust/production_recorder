@@ -21,16 +21,74 @@ function hostSys(h) {
   if (!s) return el("div", { class: "mini muted" }, h.online ? "-" : `오프라인: ${h.error}`);
   const kids = [bar("CPU", s.cpu), bar("RAM", s.mem)];
   (s.gpus || []).forEach((g, i) => kids.push(bar(`GPU${i}`, g.util, `${(g.util ?? 0).toFixed(0)}% / ENC ${(g.enc ?? 0).toFixed(0)}%`)));
-  for (const d of s.disks || []) {
-    const used = d.total ? (1 - d.free / d.total) * 100 : 0;
-    const roles = (d.roles || []).map(r => r === "rec" ? "REC" : "TARGET");
-    const lbl = el("span", { class: "dlabel", title: d.paths.join("\n") },
-      ...roles.map(r => el("span", { class: "role " + r.toLowerCase() }, r)),
-      el("span", { class: "mono dpath" }, d.paths.join(", ")));
-    kids.push(bar(lbl, used, `${fmt.bytes(d.free)} 남음${d.est_sec ? " · " + fmt.longDur(d.est_sec) : ""}`));
-  }
   return el("div", { class: "mini" }, ...kids);
 }
+
+// REC / TARGET path slots: one display area per role. When a host has several rec (or
+// target) paths the slot shows them in turn; a path wider than the slot (about one tile)
+// scrolls once, and the next path follows when the scroll cycle is over.
+const PSLOT_MIN_MS = 5000;
+
+// [{path, disk}] for a role; hosts older than the rec_paths/target_paths report fall back to
+// every path of a disk that has the role
+function rolePaths(h, role) {
+  const out = [];
+  for (const d of (h.sys && h.sys.disks) || []) {
+    const list = d[`${role}_paths`] || ((d.roles || []).includes(role) ? d.paths : []);
+    for (const p of list) if (!out.some(x => x.path === p)) out.push({ path: p, disk: d });
+  }
+  return out.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+function pslot(role) {
+  const s = { role, items: [], idx: 0, t0: 0,
+    cnt: el("span", { class: "pcnt mono" }), mq: marquee("ppath"),
+    fill: el("u"), free: el("b", { class: "mono" }) };
+  s.node = el("div", { class: `pslot ${role}` },
+    el("span", { class: `role ${role}` }, role === "rec" ? "REC" : "TARGET"), s.cnt, s.mq,
+    el("span", { class: "mb" }, el("i", {}, s.fill), s.free));
+  return s;
+}
+
+function pslotShow(s, restart) {
+  const it = s.items[s.idx];
+  s.node.classList.toggle("empty", !it);
+  s.cnt.textContent = s.items.length > 1 ? `${s.idx + 1}/${s.items.length}` : "";
+  if (restart) {
+    s.t0 = performance.now(); s.mq._t0 = s.t0;
+    s.node.classList.remove("swap"); void s.node.offsetWidth; s.node.classList.add("swap");
+  }
+  if (!it) { mqSet(s.mq, s.role === "rec" ? "rec path 없음" : "전송 대상 없음", ""); s.fill.style.width = "0"; s.free.textContent = ""; return; }
+  const d = it.disk;
+  const used = d.total ? Math.max(0, Math.min(100, (1 - d.free / d.total) * 100)) : 0;
+  const tip = s.items.map((x, i) => `${i === s.idx ? "▶ " : "   "}${x.path}`).join("\n");
+  mqSet(s.mq, it.path, `${s.role === "rec" ? "REC" : "TARGET"} 경로 (${s.items.length}개)\n${tip}`);
+  s.fill.style.width = `${used}%`;
+  s.fill.style.background = used > 90 ? "var(--rec)" : "";
+  s.free.textContent = d.ok === false ? "확인 불가" : `${fmt.bytes(d.free)} 남음${d.est_sec ? " · " + fmt.longDur(d.est_sec) : ""}`;
+}
+
+function pslotUpdate(s, items) {
+  const cur = s.items[s.idx] && s.items[s.idx].path;
+  s.items = items;
+  const i = items.findIndex(x => x.path === cur);
+  const restart = i < 0;
+  s.idx = i < 0 ? 0 : i;
+  pslotShow(s, restart);
+}
+
+// one scroll cycle (or PSLOT_MIN_MS when the path fits) per path
+function pslotTick() {
+  const now = performance.now();
+  for (const hn of HOSTN.values()) for (const s of hn.pslots || []) {
+    if (s.items.length < 2) continue;
+    if (now - s.t0 >= Math.max(PSLOT_MIN_MS, s.mq._dur || 0)) {
+      s.idx = (s.idx + 1) % s.items.length;
+      pslotShow(s, true);
+    }
+  }
+}
+setInterval(pslotTick, 250);
 
 // Tiles and host sections are kept across renders and updated in place: the status arrives
 // every second, and moving a playing <video> (live view) in the DOM makes Chrome pause it.
@@ -160,8 +218,10 @@ function render() {
   HOSTS.forEach((h, hi) => {
     let hn = HOSTN.get(h.id);
     if (!hn) {
-      hn = { sec: el("section"), hd: el("div", { class: "hd" }), sys: el("div"), tiles: el("div") };
-      hn.sec.append(hn.hd, el("div", { class: "bd" }, hn.sys, hn.tiles));
+      hn = { sec: el("section"), hd: el("div", { class: "hd" }), sys: el("div"), tiles: el("div"),
+             pslots: [pslot("rec"), pslot("target")] };
+      hn.paths = el("div", { class: "pslots" }, ...hn.pslots.map(x => x.node));
+      hn.sec.append(hn.hd, el("div", { class: "bd" }, hn.sys, hn.paths, hn.tiles));
       HOSTN.set(h.id, hn);
     }
     hn.sec.className = "panel host" + (h.online ? "" : " offline");
@@ -180,6 +240,8 @@ function render() {
       el("button", { class: "small", onclick: () => editHost(h.id) }, "편집"),
       el("button", { class: "small danger", onclick: () => removeHost(h.id) }, "삭제")].filter(Boolean));
     hn.sys.replaceChildren(hostSys(h));
+    hn.paths.style.display = h.sys ? "" : "none";
+    if (h.sys) hn.pslots.forEach(x => pslotUpdate(x, rolePaths(h, x.role)));
     hn.tiles.className = "tiles" + (LIVE_ON ? " live" : "");
     h.channels.forEach((c, ci) => place(hn.tiles, tile(h, c), ci));
     place(root, hn.sec, hi);
