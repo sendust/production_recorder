@@ -512,3 +512,21 @@ To                         Action      From
     assert t.parse_nft_ruleset(nft) == {"filtering": True, "open": True}
     assert t.parse_nft_ruleset(nft.replace("53, 123", "53, 1234"))["open"] is False
     assert t.parse_nft_ruleset("") == {"filtering": False, "open": True}
+
+
+def test_safe_tag_filename():
+    from svcr.ffcmd import safe_tag, render_basename
+    assert safe_tag("12시 뉴스") == "12시 뉴스"
+    assert safe_tag('뉴스/특보: "속보"*') == "뉴스_특보_속보"
+    assert safe_tag("A&B; rm -rf $HOME") == "A_B_rm -rf_HOME"
+    assert safe_tag("[LIVE] {test} ~^+=,@") == "LIVE_test"
+    assert safe_tag("(주)SBS 8시-뉴스.final") == "(주)SBS 8시-뉴스.final"
+    assert safe_tag("😀 이모지") == "이모지"
+    assert safe_tag("탭\t줄\n바꿈") == "탭_줄_바꿈"
+    assert safe_tag("!!!") == "" and safe_tag(None) == ""
+    assert safe_tag("한글") == "한글"      # NFD (macOS) -> NFC
+    assert len(safe_tag("a" * 200)) == 80
+    assert safe_tag(safe_tag("뉴스/특보: 1%")) == safe_tag("뉴스/특보: 1%")
+    # segmented names are strftime patterns: no stray % from the tag
+    assert render_basename("{tag}{name}_{date}", {"name": "CAM-A", "id": 1}, "뉴스 100%!", "h", "x", True) \
+        == "뉴스 100_CAM-A_%Y%m%d"

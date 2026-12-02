@@ -22,6 +22,7 @@ import threading
 import time
 from typing import Dict, Iterable, List, Optional, Union
 
+from .ffcmd import safe_tag
 from . import ntpstart
 from . import transfer as transfer_mod
 from .buildinfo import BUILD
@@ -439,7 +440,7 @@ class Engine:
             key = TOGGLES[action]
             kw = {key: not ch.want[key]}
         elif action == "set_tag":
-            kw = {"tag": str(value or "")}
+            kw = {"tag": safe_tag(value)}
         elif action == "set_target_path":
             return self.set_target_path([ch_id], value, log_it=False)
         elif action == "wd_reset":
@@ -453,7 +454,7 @@ class Engine:
             if not ch.want["record"] and self.ntp_active():
                 kw["start_at"] = start_at if start_at else self.ntp_start_at()
             if action in ("rec_start", "rec_toggle"):
-                kw["session_tag"] = "" if value in (None, "") else str(value)
+                kw["session_tag"] = "" if value in (None, "") else safe_tag(value)
         if kw.get("record") is True and transfer is not None and not ch.want["record"]:
             kw["transfer"] = bool(transfer) and ch.transfer_allowed()
         if kw.get("transfer") and not ch.transfer_allowed():
@@ -463,6 +464,8 @@ class Engine:
                     "error": "녹화 중에는 전송을 끌 수 없습니다 (recording in progress: transfer stays on)"}
         ch.submit("set", source=source, delay=delay, **kw)
         self.poke()
+        if action == "set_tag":       # the tag actually stored (special characters replaced)
+            return {"id": ch_id, "ok": True, "action": action, "value": kw["tag"]}
         return {"id": ch_id, "ok": True, "action": action}
 
     def batch(self, ids, action: str, value=None, source: str = "api", client: str = "",

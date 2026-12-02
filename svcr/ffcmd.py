@@ -36,6 +36,24 @@ def sanitize(text: str) -> str:
     return _UNSAFE.sub("_", text or "").strip(" .")
 
 
+TAG_MAX = 80
+_TAG_KEEP = set(" -_.()")
+
+
+def safe_tag(text) -> str:
+    """File-name-safe tag: letters of any script (Hangul, CJK, Latin...), digits, space and
+    - _ . ( ) are kept; every other character (shell/URL/SMB specials such as ' " ` $ & ; # % !
+    [ ] { } ~ ^ + = , @, path separators, control characters, emoji) becomes "_".
+    NFC first: a decomposed Hangul syllable (macOS input) would otherwise lose its jamo.
+    Runs of "_" / spaces collapse, and "_ - ." are trimmed from both ends."""
+    import unicodedata
+    t = unicodedata.normalize("NFC", str(text or ""))
+    t = "".join(c if (c.isalnum() or c in _TAG_KEEP) else "_" for c in t)
+    t = re.sub(r"\s+", " ", t)
+    t = re.sub(r"[ _]*_[ _]*", "_", t)          # "a_ _b", "a _b", "a__b" -> "a_b"
+    return t.strip(" _-.")[:TAG_MAX].strip(" _-.")
+
+
 def render_basename(template: str, ch: dict, tag: str, host: str, codec: str,
                     segmented: bool, now: Optional[datetime] = None) -> str:
     """Expand the filename template. Tokens: {prefix} {tag} {name} {id} {host} {codec} {date} {time}.
@@ -49,7 +67,7 @@ def render_basename(template: str, ch: dict, tag: str, host: str, codec: str,
 
     values = {
         "prefix": lit(ch.get("prefix", "")) + "_" if ch.get("prefix") else "",
-        "tag": lit(tag) + "_" if tag else "",
+        "tag": lit(safe_tag(tag)) + "_" if safe_tag(tag) else "",
         "name": lit(ch.get("name", "")),
         "id": str(ch.get("id", "")),
         "host": lit(host),

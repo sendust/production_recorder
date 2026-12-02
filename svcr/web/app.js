@@ -107,8 +107,8 @@ class Card {
   }
 
   async act(action, value) {
-    try { await api("POST", `/api/v1/channels/${this.id}/${action}`, value === undefined ? undefined : { value }); }
-    catch (e) { toast(`${this.snap.name}: ${e.message}`, true); }
+    try { return await api("POST", `/api/v1/channels/${this.id}/${action}`, value === undefined ? undefined : { value }); }
+    catch (e) { toast(`${this.snap.name}: ${e.message}`, true); return null; }
   }
 
   markTagDirty() {
@@ -118,9 +118,14 @@ class Card {
   }
 
   async applyTag() {
-    const v = this.tagInput.value.trim();
-    await this.act("set_tag", v);
-    toast(`${this.snap.name}: 태그 ${v ? `'${v}'` : "삭제"}${this.snap.record ? " — 다음 녹화부터 적용" : ""}`);
+    const typed = this.tagInput.value.trim();
+    const r = await this.act("set_tag", typed);
+    if (!r) return;
+    // the server makes the tag file-name safe: show what is actually stored
+    const v = typeof r.value === "string" ? r.value : typed;
+    this.tagInput.value = v; this.markTagDirty();
+    const fixed = v !== typed ? ` (특수문자 → '_')` : "";
+    toast(`${this.snap.name}: 태그 ${v ? `'${v}'` : "삭제"}${fixed}${this.snap.record ? " — 다음 녹화부터 적용" : ""}`);
     this.tagInput.blur();
   }
 
@@ -231,7 +236,8 @@ class Card {
     if (document.activeElement !== this.tagInput && !this.tagInput.classList.contains("dirty")) this.tagInput.value = s.tag || "";
     if (document.activeElement !== this.tagInput) this.markTagDirty();
     const diff = s.record && s.session_tag && s.session_tag !== s.tag;
-    this.tagTip.textContent = "변경은 다음 녹화부터" + (diff ? `\n현재 녹화: '${s.session_tag}'` : "");
+    this.tagTip.textContent = "변경은 다음 녹화부터" + (diff ? `\n현재 녹화: '${s.session_tag}'` : "") +
+      "\n\n사용 가능: 한글·영문·숫자·공백 - _ . ( )\n그 밖의 특수문자는 '_' 로 바뀝니다";
     this.tagNote.classList.toggle("warn", !!diff);
     // A new ffmpeg (monitor <-> record, auto restart) is a new stream: the old WebRTC session
     // would only notice via ICE timeout (~20 s frozen frame), so reconnect as soon as the pid
@@ -585,12 +591,14 @@ async function boot() {
     const cards = Object.values(S.cards).sort((a, b) => a.id - b.id);
     const src = S.cards[1] || cards[0];
     if (!src) return toast("채널이 없습니다", true);
-    const v = src.tagInput.value.trim();
+    const typed = src.tagInput.value.trim();
     try {
-      const r = await api("POST", "/api/v1/batch", { channels: "all", action: "set_tag", value: v });
+      const r = await api("POST", "/api/v1/batch", { channels: "all", action: "set_tag", value: typed });
       const n = r.results.filter(x => x.ok).length;
+      const got = r.results.find(x => x.ok && typeof x.value === "string");
+      const v = got ? got.value : typed;        // file-name-safe tag as stored by the server
       const recN = cards.filter(c => c.snap && c.snap.record).length;
-      toast(`#${src.id} 태그 → ${n}개 채널: ${v ? `'${v}'` : "삭제"}${recN ? ` — 녹화 중인 ${recN}개 채널은 다음 녹화부터` : ""}`);
+      toast(`#${src.id} 태그 → ${n}개 채널: ${v ? `'${v}'` : "삭제"}${v !== typed ? " (특수문자 → '_')" : ""}${recN ? ` — 녹화 중인 ${recN}개 채널은 다음 녹화부터` : ""}`);
       for (const c of cards) { c.tagInput.value = v; c.tagInput.classList.remove("dirty"); c.markTagDirty(); }
     } catch (e) { toast(e.message, true); }
   };
