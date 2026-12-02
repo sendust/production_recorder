@@ -51,6 +51,11 @@ header.top nav { display: flex; gap: 6px; }
 header.top nav a { display: inline-block; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px;
   padding: 5px 12px; color: var(--text); white-space: nowrap; }
 header.top nav a:hover { border-color: var(--accent); }
+/* page links (설정 / Gang / 녹화 …): set apart from the action buttons — tinted, bold, icon, divider */
+header.top nav { padding-left: 12px; border-left: 1px solid var(--line); }
+header.top nav a { font-weight: 700; letter-spacing: .3px; border-radius: 999px; padding: 5px 14px;
+  background: color-mix(in srgb, var(--accent) 22%, var(--panel2)); border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
+header.top nav a:hover { background: color-mix(in srgb, var(--accent) 38%, var(--panel2)); border-color: var(--accent); }
 main { padding: 12px 14px 40px; }
 section.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; margin-bottom: 12px; }
 section.panel > .hd { display: flex; align-items: center; gap: 8px; padding: 7px 10px;
@@ -192,6 +197,24 @@ table.list th { color: var(--muted); font-weight: 600; font-size: 12px; }
 .tile .bdg { display: flex; gap: 4px; flex-wrap: wrap; }
 .tile .bdg span { font-size: 10px; padding: 0 5px; border-radius: 3px; background: var(--chip); }
 .tile .bdg span.on { background: var(--chip-on); font-weight: 700; }
+/* tile switches: OFF = hollow grey outline + empty dot, ON = solid colour + lit dot. Click = on/off */
+.tile .bdg { align-items: center; }
+.tile .bdg .tgl { font-weight: 700; font-size: 11px; line-height: 1; padding: 3px 7px 3px 5px; border-radius: 999px; display: inline-flex; align-items: center; gap: 4px;
+  background: transparent; border: 1px dashed var(--line); color: var(--muted); cursor: pointer; }
+.tile .bdg .tgl i { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid currentColor; box-sizing: border-box; }
+.tile .bdg .tgl:hover:not(.locked) { border-style: solid; border-color: var(--accent); color: var(--text); }
+.tile .bdg .tgl.on { border-style: solid; color: #fff; }
+.tile .bdg .tgl.on i { background: #fff; border-color: #fff; box-shadow: 0 0 5px #fff; }
+.tile .bdg .tgl.mon.on { background: #1d8a48; border-color: #22b45a; }
+.tile .bdg .tgl.test.on { background: #b26a00; border-color: #f0a020; }
+.tile .bdg .tgl.xmit.on { background: #1f62c4; border-color: #3d8bfd; }
+.tile .bdg .tgl.locked { cursor: not-allowed; }
+.tile .bdg .tgl.locked:not(.on) { text-decoration: line-through; opacity: .55; }
+.tile .bdg .tgl.pending { animation: blink .5s infinite; }
+/* gang batch-control panel: tinted background + accent edge, apart from the host sections */
+.panel.gang-ctl { background: color-mix(in srgb, var(--accent) 12%, var(--panel)); border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  border-left: 4px solid var(--accent); }
+.panel.gang-ctl > .hd { background: color-mix(in srgb, var(--accent) 22%, var(--panel)); font-weight: 700; }
 .toolbar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .toolbar .sep { width: 1px; height: 22px; background: var(--line); margin: 0 4px; }
 

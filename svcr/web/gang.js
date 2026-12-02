@@ -70,10 +70,8 @@ function tile(h, c) {
       el("span", { class: `state ${c.state}` }, { RECORDING: "REC", MONITOR: "MON", STOPPED: "STOP" }[c.state] || c.state)),
     el("div", { class: "tc mono" + (rec ? " on" : "") }, rec ? fmt.dur(c.rec_elapsed) : "--:--:--"),
     el("div", { class: "bdg" },
-      el("span", {}, c.codec_label || c.codec),
-      el("span", { class: c.monitor ? "on" : "" }, "입력확인"),
-      el("span", { class: c.test ? "on" : "" }, "TEST"),
-      el("span", { class: c.transfer && c.transfer_allowed ? "on" : "" }, c.transfer_allowed ? "전송" : "전송불가")),
+      el("span", { class: "codec" }, c.codec_label || c.codec),
+      ...tileToggles(h, c)),
     el("div", { style: "font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap",
       title: c.tag || "" }, "태그: ", el("b", {}, c.tag || "-"),
       rec && c.session_tag && c.session_tag !== c.tag ? el("span", { class: "muted" }, ` (녹화: ${c.session_tag})`) : null),
@@ -86,6 +84,46 @@ function tile(h, c) {
     if (lv.parentNode !== t.node) t.node.append(lv);
   } else if (t.node.children.length > 1) t.node.lastChild.remove();
   return t.node;
+}
+
+// 입력확인 / TEST / 전송 switches on a tile: clicking one turns that function on or off for this
+// channel only (explicit _on / _off from the state shown, not a blind toggle). The click does not
+// change the tile selection. 전송 cannot be turned off while recording (server refuses: 409).
+const TOGGLE_DEFS = [
+  ["monitor", "입력확인", "mon", "녹화하지 않을 때도 프리뷰 / 레벨미터"],
+  ["test", "TEST", "test", "DeckLink 대신 테스트 신호 (녹화 중 변경은 다음 녹화부터)"],
+  ["transfer", "전송", "xmit", "녹화하면서 target path 로 복사"],
+];
+const PENDING = new Map();   // key|fn -> wanted value, until the host reports it (or 5 s)
+
+function tileToggles(h, c) {
+  const k = key(h.id, c.id);
+  return TOGGLE_DEFS.map(([fn, label, cls, what]) => {
+    let on = fn === "transfer" ? !!(c.transfer && c.transfer_allowed) : !!c[fn];
+    const pk = `${k}|${fn}`, p = PENDING.get(pk);
+    if (p && (p.want === on || Date.now() - p.t > 5000)) PENDING.delete(pk);
+    const pending = PENDING.has(pk);
+    if (pending) on = p.want;
+    let lock = "";
+    if (!h.online) lock = "호스트 오프라인";
+    else if (fn === "transfer" && !c.transfer_allowed) lock = "이 코덱 / 전송 방식은 전송 불가";
+    else if (fn === "transfer" && on && c.state === "RECORDING") lock = "녹화 중에는 전송을 끌 수 없습니다 (녹화 정지 후 변경)";
+    const text = fn === "transfer" && !c.transfer_allowed ? "전송불가"
+      : `${label} ${on ? "ON" : "OFF"}${lock && on ? " 🔒" : ""}`;
+    return el("button", {
+      type: "button", class: `tgl ${cls}${on ? " on" : ""}${pending ? " pending" : ""}${lock ? " locked" : ""}`,
+      "aria-pressed": on ? "true" : "false", "aria-disabled": lock ? "true" : null,
+      title: `${label}: ${on ? "켜짐" : "꺼짐"} — ${what}` + (lock ? `\n${lock}` : `\n클릭: ${on ? "끄기" : "켜기"} (이 채널만)`),
+      onclick: ev => {
+        ev.stopPropagation();
+        if (lock) return toast(`${c.name}: ${lock}`, true);
+        PENDING.set(pk, { want: !on, t: Date.now() });
+        render();
+        send(`${fn}_${on ? "off" : "on"}`, null, [{ host: h.id, channel: c.id }])
+          .then(ok => { if (!ok) { PENDING.delete(pk); render(); } });
+      },
+    }, el("i"), text);
+  });
 }
 
 // put `node` at position idx of parent without touching nodes that are already in place
@@ -188,7 +226,8 @@ async function send(action, value, list) {
     res.innerHTML = "";
     if (bad.length) res.append(el("div", { class: "err-box" }, bad.join("\n")));
     else toast(`${action} → ${t.length}채널 전송됨`);
-  } catch (e) { toast(e.message, true); }
+    return !bad.length;
+  } catch (e) { toast(e.message, true); return false; }
 }
 
 // host registration ------------------------------------------------------------
