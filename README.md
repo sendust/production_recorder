@@ -1,5 +1,7 @@
 # SVCR 2.0 — 멀티스레드 다채널 DeckLink 녹화 서버
 
+**한국어** | [English](README.en.md)
+
 `svcr2026` 를 처음부터 다시 만든 버전입니다. 1080i59.94 SDI 입력(DeckLink)을 채널마다 ffmpeg 하나로 녹화하고,
 WebRTC 프리뷰, dBFS 레벨미터, NAS 전송, 예약 녹화, 외부 제어(HTTP/OSC), 여러 호스트를 묶는 Gang 제어를 제공합니다.
 
