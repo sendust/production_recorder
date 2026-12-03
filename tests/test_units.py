@@ -530,3 +530,26 @@ def test_safe_tag_filename():
     # segmented names are strftime patterns: no stray % from the tag
     assert render_basename("{tag}{name}_{date}", {"name": "CAM-A", "id": 1}, "뉴스 100%!", "h", "x", True) \
         == "뉴스 100_CAM-A_%Y%m%d"
+
+
+def test_grow_tracker_hold():
+    """A file written in bursts (bmxtranswrap --gf-delay 2 into an SMB share) stays 'being
+    written' between bursts; it is released `hold` seconds after the last change seen."""
+    import os
+    from svcr.files import GrowTracker
+
+    def st(size, mtime):
+        return os.stat_result((0o100644, 0, 0, 1, 0, 0, size, mtime, mtime, mtime))
+
+    g, hold = GrowTracker(), 10.0
+    t0 = 1_000_000.0
+    assert g.growing("/f", st(100, t0 - 60), t0, hold) is False          # old file, first sight
+    assert g.growing("/f", st(100, t0 - 60), t0 + 2, hold) is False      # unchanged
+    # the remote writer appends, but the mtime the client sees lags (SMB): size alone counts
+    assert g.growing("/f", st(500, t0 - 60), t0 + 4, hold) is True
+    for k in (6, 8, 10, 12):                                             # quiet refreshes between bursts
+        assert g.growing("/f", st(500, t0 - 60), t0 + k, hold) is True
+    assert g.growing("/f", st(500, t0 - 60), t0 + 14.5, hold) is False   # 10 s after the last change
+    # mtime recent on first sight (a file that is written right now)
+    assert g.growing("/g", st(1, t0 - 3), t0, hold) is True
+    assert g.growing("/g", st(1, t0 - 3), t0 + 7.5, hold) is False

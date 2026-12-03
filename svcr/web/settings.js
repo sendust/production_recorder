@@ -270,7 +270,12 @@ function renderGlobal() {
       "→ 이 값을 작게 해도 시작 시각보다 먼저 녹화가 시작되지는 않습니다."),
     field("Media browser 복사 속도 제한 (Mbps)", bind(CFG.files = CFG.files || { favorites: [] }, "copy_limit_mbps", "number", { step: "10" }),
       "Media browser 에서 위 창 → 아래 창(즐겨찾기)으로 복사할 때의 최대 속도. 녹화 중인 디스크를 읽는 복사가 " +
-      "녹화를 방해하지 않도록 제한할 때 사용. 0 = 제한 없음 (기본). 복사는 한 번에 하나씩 차례로 진행."));
+      "녹화를 방해하지 않도록 제한할 때 사용. 0 = 제한 없음 (기본). 복사는 한 번에 하나씩 차례로 진행."),
+    field("Media browser 기록 중 판정 유지 (초)", bind(CFG.files, "growing_hold_sec", "number", { step: "1", min: "2", max: "120" }),
+      "파일 크기나 수정 시각이 바뀐 뒤 이 시간 동안은 '기록 중' 으로 봅니다 (2 ~ 120, 기본 10).\n\n" +
+      "다른 호스트가 공유 폴더(samba)로 bmxtranswrap 전송하는 파일은 약 2초 간격으로 몰아서 써지므로, 이 값이 짧으면 " +
+      "'⇣ 수신중' 표시가 켜졌다 꺼졌다 합니다. 기록 중인 파일은 재생 시 open end 로 따라가고, 이동/삭제/이름 변경이 막힙니다.\n" +
+      "전송이 끝난 뒤 이 시간이 지나야 표시가 사라집니다. 이 호스트가 녹화하는 파일 (● 녹화중) 은 이 값과 관계없이 녹화가 끝날 때까지 표시."));
   const x = CFG.proxy;
   const x264In = bind(x, "x264_preset", "select", { options: ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium"].map(v => ({ value: v, label: v })) });
   const syncEnc = () => { x264In.disabled = x.video_encoder !== "libx264"; };

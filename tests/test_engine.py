@@ -547,7 +547,7 @@ def test_growing_file_open_end_streaming(engine, tmp_path, monkeypatch):
     eng, _, _ = engine
     monkeypatch.setattr(growstream, "GROW_IDLE", 0.6)
     monkeypatch.setattr(growstream, "POLL", 0.05)
-    monkeypatch.setattr(files_mod, "RECORDING_WINDOW", 0.8)
+    monkeypatch.setattr(eng.files, "hold_sec", lambda: 0.8)
     fav = tmp_path / "fav"
     fav.mkdir()
     clip = fav / "grow.ts"
@@ -582,9 +582,11 @@ def test_growing_file_open_end_streaming(engine, tmp_path, monkeypatch):
     assert r.status_code == 206 and r.content == full[1000:]
     assert r.headers["content-range"] == f"bytes 1000-{growstream.BIG - 1}/{growstream.BIG}"
 
-    # finished: an ordinary file response again (size known, closed ranges)
+    # finished: an ordinary file response again (size known, closed ranges) once the last
+    # change seen is older than the hold
     old = time.time() - 60
     os.utime(clip, (old, old))
+    time.sleep(0.9)
     r = c.get(url)
     assert r.status_code == 200 and int(r.headers["content-length"]) == len(full)
     r = c.get(url + "?download=1")

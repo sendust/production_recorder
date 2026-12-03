@@ -368,9 +368,9 @@ class FxPane {
     for (const n of [...this.sel]) if (!visible.has(n)) this.sel.delete(n);
     if (this.cursor && !visible.has(this.cursor)) this.cursor = null;
     const shown = this.rows, files = shown.filter(e => e.type === "file");
-    const recN = files.filter(e => e.recording).length;
+    const recN = files.filter(e => e.recording && !e.incoming).length, inN = files.filter(e => e.incoming).length;
     this.info.textContent = `폴더 ${shown.length - files.length} · 파일 ${files.length} (${fmt.bytes(files.reduce((a, e) => a + e.size, 0))})`
-      + (recN ? ` · 녹화중 ${recN}` : "") + (d.disk ? ` · 여유 ${fmt.bytes(d.disk.free)}` : "");
+      + (recN ? ` · 녹화중 ${recN}` : "") + (inN ? ` · 수신중 ${inN}` : "") + (d.disk ? ` · 여유 ${fmt.bytes(d.disk.free)}` : "");
     const fon = this.filterActive();
     this.fText.classList.toggle("on", !!this.filter.text.trim());
     this.fKind.classList.toggle("on", !!this.filter.kind);
@@ -396,18 +396,20 @@ class FxPane {
         onclick: ev => { ev.preventDefault(); this.reveal(e.name); } }, sub ? `${sub}/` : "./") : null;
       const name = e.type === "dir"
         ? el("span", {}, el("a", { href: "#", onclick: ev => { ev.preventDefault(); this.open(full); } }, "📁 " + base), where)
-        : el("span", {}, (e.recording ? "🔴 " : "🎞 ") + base, where);
+        : el("span", {}, (e.incoming ? "⇣ " : e.recording ? "🔴 " : "🎞 ") + base, where);
       const tr = el("tr", {
-        class: [e.recording ? "rec" : "", this.sel.has(e.name) ? "sel" : "", this.cursor === e.name ? "cur" : ""].join(" "),
+        class: [e.incoming ? "incoming" : e.recording ? "rec" : "", this.sel.has(e.name) ? "sel" : "", this.cursor === e.name ? "cur" : ""].join(" "),
         title: e.type === "file" ? `${e.name}\n끌어서 mpv / VLC 에 놓으면 재생 (HTTP 스트리밍)`
-          + (e.recording ? "\n녹화 중: 녹화가 진행되는 만큼 계속 재생됩니다 (open end)" : "")
+          + (e.incoming ? "\n수신 중: 다른 호스트/프로그램이 이 파일에 쓰고 있음 (최근 크기 변화 감지). 들어오는 만큼 계속 재생됩니다 (open end)"
+            : e.recording ? "\n녹화 중: 이 호스트가 녹화하는 파일. 녹화가 진행되는 만큼 계속 재생됩니다 (open end)" : "")
           + (e.rdd9 ? "\nRDD9 변환 가능 (XDCAM HD422 MXF)" : "")
           + (this.kind === "rec" ? "\n아래 창에 놓으면 복사" : "") : e.name,
         draggable: e.type === "file" || (this.kind === "rec" && !locked) ? "true" : null,
       }, el("td", {}, chk), el("td", { class: "nm" }, name),
         el("td", { class: "mono num" }, e.type === "dir" ? "" : fmt.bytes(e.size)),
         el("td", { class: "mono" }, fxTime(e.mtime)),
-        el("td", {}, e.recording ? el("span", { class: "fx-rec" }, "● 녹화중")
+        el("td", {}, e.incoming ? el("span", { class: "fx-in", title: "다른 호스트/프로그램이 쓰는 중 (크기 변화 감지)" }, "⇣ 수신중")
+          : e.recording ? el("span", { class: "fx-rec", title: "이 호스트가 녹화 중" }, "● 녹화중")
           : e.copying ? el("span", { class: "fx-busy" }, "복사중")
           : e.busy ? el("span", { class: "fx-busy" }, "전송중") : ""));
       tr.addEventListener("mousedown", ev => {

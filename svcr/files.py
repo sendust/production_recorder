@@ -5,8 +5,9 @@ Safety rules (the server runs as root):
 - Every path is resolved (realpath) and must stay inside one of the configured roots
   (rec_path folders + favourites); the roots themselves cannot be renamed, moved or deleted.
   System folders cannot be favourites (config.FAVORITE_DENY).
-- Files that are being written (a channel's current file, mtime within RECORDING_WINDOW)
-  or read by an active transfer are "busy" and cannot be moved/renamed/deleted.
+- Files that are being written (a channel's current file, or a file that grew / changed within
+  files.growing_hold_sec, e.g. a transfer from another host into a shared folder) or read by an
+  active transfer are "busy" and cannot be moved/renamed/deleted.
 - Moves use rename only (same filesystem), so a request never turns into a long copy.
 - Directories are deleted only when empty.
 """
@@ -16,11 +17,41 @@ import logging
 import os
 import re
 import shutil
+import threading
 import time
 from typing import Dict, List, Optional
 
 log = logging.getLogger("svcr.files")
-RECORDING_WINDOW = 2.0   # seconds: mtime this recent => file is being recorded
+GROWING_HOLD_DEFAULT = 10.0   # s: a file that changed this recently is still being written (config files.growing_hold_sec)
+
+
+class GrowTracker:
+    """Remembers size + mtime of the files that were listed, so a file counts as being written
+    while it changed within `hold` seconds - by size or mtime, whichever was seen last.
+
+    The mtime alone is not enough for files written by another host into a shared folder:
+    bmxtranswrap --gf-delay 2 writes in bursts about every 2 s, and SMB/NFS clients update the
+    mtime late, so a short mtime window turned the REC mark on and off on every refresh."""
+
+    def __init__(self):
+        self._d: Dict[str, tuple] = {}      # path -> (size, mtime, last change seen, last seen)
+        self._lock = threading.Lock()
+        self._pruned = 0.0
+
+    def growing(self, path: str, st: os.stat_result, now: float, hold: float) -> bool:
+        with self._lock:
+            prev = self._d.get(path)
+            changed = prev[2] if prev else 0.0
+            # writing changes the size or moves the mtime forward (an mtime set back by touch /
+            # a copy that keeps times is not writing)
+            if prev and (prev[0] != st.st_size or st.st_mtime > prev[1]):
+                changed = now
+            self._d[path] = (st.st_size, st.st_mtime, changed, now)
+            if now - self._pruned > 30:
+                self._pruned = now
+                for k in [k for k, v in self._d.items() if now - v[3] > 120]:
+                    del self._d[k]
+        return now - max(st.st_mtime, changed) < hold
 # MXF picture essence coding label MPEG-2 422P@HL Long GOP (XDCAM HD422), any UL version byte:
 # the essence bmxtranswrap -t rdd9 accepts from our recordings. It sits in the header
 # metadata, so reading the first RDD9_SCAN bytes is enough even for a 100 GB file.
@@ -67,6 +98,7 @@ def who(client: str) -> str:
 class FileManager:
     def __init__(self, engine):
         self.engine = engine
+        self.grow = GrowTracker()
         self._rdd9: Dict[str, tuple] = {}    # realpath -> (size, mtime, ok)
 
     def rdd9_ok(self, real: str, st: Optional[os.stat_result] = None) -> bool:
@@ -123,11 +155,26 @@ class FileManager:
                 return real, root
         raise FileError("녹화 폴더(rec_path)나 즐겨찾기 밖의 경로는 다룰 수 없습니다", 403)
 
+    def _rec_paths(self) -> set:
+        """Files this host is recording right now (the channels' current files)."""
+        return {os.path.realpath(s["current_file"]) for s in self.engine.channels_snapshot()
+                if s.get("current_file")}
+
+    def hold_sec(self) -> float:
+        try:
+            return float(self.engine.config.section("files").get("growing_hold_sec") or GROWING_HOLD_DEFAULT)
+        except (TypeError, ValueError):
+            return GROWING_HOLD_DEFAULT
+
+    def _growing(self, real: str, st: Optional[os.stat_result] = None, now: Optional[float] = None) -> bool:
+        try:
+            st = st or os.stat(real)
+        except OSError:
+            return False
+        return self.grow.growing(real, st, now or time.time(), self.hold_sec())
+
     def _busy_paths(self) -> set:
-        busy = set()
-        for s in self.engine.channels_snapshot():
-            if s.get("current_file"):
-                busy.add(os.path.realpath(s["current_file"]))
+        busy = self._rec_paths()
         for ch_id in self.engine.resolve_ids("all"):
             ch = self.engine.channel(ch_id)
             xs = ch.transfer.status() if ch and ch.transfer else None
@@ -143,11 +190,8 @@ class FileManager:
         busy = self._busy_paths() if busy is None else busy
         if real in busy:
             raise FileError(f"녹화/전송 중인 파일입니다: {os.path.basename(real)}", 409)
-        try:
-            if os.path.isfile(real) and time.time() - os.path.getmtime(real) < RECORDING_WINDOW:
-                raise FileError(f"지금 기록 중인 파일입니다: {os.path.basename(real)}", 409)
-        except OSError:
-            pass
+        if os.path.isfile(real) and self._growing(real):
+            raise FileError(f"지금 기록 중인 파일입니다: {os.path.basename(real)}", 409)
         if os.path.isdir(real):
             for b in busy:
                 if b.startswith(real.rstrip("/") + "/"):
@@ -155,19 +199,26 @@ class FileManager:
 
     # ------------------------------------------------------------------ list
     def _entry(self, full: str, name: str, st: os.stat_result, is_dir: bool, busy: set,
-               copying: set, now: float) -> dict:
-        recording = (not is_dir) and full not in copying and \
-            (now - st.st_mtime < RECORDING_WINDOW or full in busy)
+               copying: set, now: float, rec_here: frozenset = frozenset()) -> dict:
+        # rec_local: this host records it; incoming: written by something else (a transfer from
+        # another host into a shared folder, this host's own transfer target...), detected by
+        # growth within files.growing_hold_sec. recording = either (open-end playback, locked).
+        rec_local = (not is_dir) and full in rec_here
+        incoming = (not is_dir) and not rec_local and full not in copying and \
+            self.grow.growing(full, st, now, self.hold_sec())
+        recording = rec_local or incoming
         return {"name": name, "type": "dir" if is_dir else "file",
                 "size": 0 if is_dir else st.st_size, "mtime": st.st_mtime,
-                "recording": recording, "busy": full in busy, "copying": full in copying,
+                "recording": recording, "rec_local": rec_local, "incoming": incoming,
+                "busy": full in busy, "copying": full in copying,
                 # finished XDCAM HD422 MXF: the explorer's "RDD9 변환" button
                 "rdd9": (not is_dir and not recording and full not in busy
                          and self.rdd9_ok(full, st))}
 
     def _state_sets(self) -> tuple:
         copier = getattr(self.engine, "copier", None)
-        return self._busy_paths(), (copier.active_paths() if copier is not None else set())
+        return (self._busy_paths(), (copier.active_paths() if copier is not None else set()),
+                frozenset(self._rec_paths()))
 
     @staticmethod
     def _disk(real: str) -> Optional[dict]:
@@ -181,7 +232,7 @@ class FileManager:
         real, root = self._resolve(path)
         if not os.path.isdir(real):
             raise FileError("폴더가 아닙니다")
-        busy, copying = self._state_sets()
+        busy, copying, rec_here = self._state_sets()
         now = time.time()
         entries = []
         with os.scandir(real) as it:
@@ -193,7 +244,7 @@ class FileManager:
                 except OSError:
                     continue
                 entries.append(self._entry(os.path.join(real, e.name), e.name, st,
-                                           e.is_dir(follow_symlinks=False), busy, copying, now))
+                                           e.is_dir(follow_symlinks=False), busy, copying, now, rec_here))
         return {"path": real, "root": root, "parent": None if real == root else os.path.dirname(real),
                 "entries": entries, "now": now, "disk": self._disk(real)}
 
@@ -214,7 +265,7 @@ class FileManager:
             raise FileError("폴더가 아닙니다")
         match = name_matcher(q)
         ext = ext.lower().lstrip(".")
-        busy, copying = self._state_sets()
+        busy, copying, rec_here = self._state_sets()
         now = t0 = time.time()
         entries: List[dict] = []
         stack, dirs_scanned, truncated = [real], 0, False
@@ -245,7 +296,7 @@ class FileManager:
                         continue
                     if since and st.st_mtime < since:
                         continue
-                    ent = self._entry(full, os.path.relpath(full, real), st, is_dir, busy, copying, now)
+                    ent = self._entry(full, os.path.relpath(full, real), st, is_dir, busy, copying, now, rec_here)
                     if kind == "active" and not (ent["recording"] or ent["busy"] or ent["copying"]):
                         continue
                     entries.append(ent)
@@ -360,15 +411,9 @@ class FileManager:
         return real
 
     def is_growing(self, real: str) -> bool:
-        """Still being written: a channel's current recording, or written to within
-        RECORDING_WINDOW (e.g. a transfer target). Copy jobs write hidden part files."""
-        for s in self.engine.channels_snapshot():
-            if s.get("current_file") and os.path.realpath(s["current_file"]) == real:
-                return True
-        try:
-            return time.time() - os.path.getmtime(real) < RECORDING_WINDOW
-        except OSError:
-            return False
+        """Still being written: a channel's current recording, or changed within
+        files.growing_hold_sec (e.g. a transfer target). Copy jobs write hidden part files."""
+        return real in self._rec_paths() or self._growing(real)
 
     # ------------------------------------------------------------------ browse (folders only)
     @staticmethod

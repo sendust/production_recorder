@@ -285,6 +285,10 @@ table.fx tr.cur td:first-child { box-shadow: inset 3px 0 0 #3d8bfd, inset 0 1px 
 table.fx tr[draggable] { cursor: grab; }
 .fx-rec { color: #ff5b61; font-weight: 700; animation: blink 1.2s infinite; }
 .fx-busy { color: var(--warn); font-weight: 600; }
+/* written by another host / program (growth seen within files.growing_hold_sec) */
+table.fx tr.incoming td { background: #10263f; }
+.fx-in { color: #6cb6ff; font-weight: 700; animation: fx-in-pulse 1.6s ease-in-out infinite; }
+@keyframes fx-in-pulse { 50% { opacity: .55; } }
 
 .card .hd .devname { font: 11px var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }

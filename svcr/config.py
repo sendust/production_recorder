@@ -75,7 +75,9 @@ DEFAULTS: Dict[str, Any] = {
     "gang": {"hosts": []},
     # file explorer favourites (lower pane): [{"name": "NAS", "path": "/mnt/nas"}]
     # copy_limit_mbps: explorer copy speed cap (0 = unlimited)
-    "files": {"favorites": [], "copy_limit_mbps": 0},
+    # growing_hold_sec: a file that grew / changed within this many seconds is "being written"
+    #   (REC / 수신중 mark, open-end playback, protected from move/delete)
+    "files": {"favorites": [], "copy_limit_mbps": 0, "growing_hold_sec": 10},
     # proxy encoder (per channel switch channels[].proxy): low-res H.264 + catalog JPEGs
     "proxy": dict(proxy_mod.PROXY_DEFAULTS),
     "channels": [],
@@ -222,6 +224,12 @@ def normalize(raw: dict) -> dict:
             raise ValueError
     except (TypeError, ValueError):
         errors.append("files.copy_limit_mbps must be >= 0 (0 = unlimited)")
+    try:
+        cfg["files"]["growing_hold_sec"] = float(cfg["files"].get("growing_hold_sec", 10))
+        if not 2 <= cfg["files"]["growing_hold_sec"] <= 120:
+            raise ValueError
+    except (TypeError, ValueError):
+        errors.append("files.growing_hold_sec must be between 2 and 120 seconds")
 
     cfg["proxy"] = proxy_mod.validate(cfg["proxy"], errors)
 
