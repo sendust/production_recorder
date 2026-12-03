@@ -1,5 +1,7 @@
 # SVCR 외부 제어 API / 프로토콜
 
+**한국어** | [English](CONTROL_API.en.md)
+
 ## 1. 프로토콜 제안
 
 | 용도 | 프로토콜 | 이유 |
@@ -104,7 +106,7 @@ GET /api/v1/tally?format=json -> {"1":"REC","2":"MON","3":"STOP"}
 예: `files: delete /mnt/raid0/a.mxf (client 10.0.0.21)`, `copy #3 done: … -> /mnt/nas (client 10.0.0.21)`.
 재생(`files/raw`) 요청은 플레이어가 구간마다 요청을 보내므로 기록하지 않습니다(`?download=1` 다운로드만 기록).
 
-**녹화 중인 파일 (open end)**: 아직 기록 중인 파일(채널의 현재 파일, 또는 2초 안에 수정됨)은 열 때의 크기에서 끝나지 않게 보냅니다.
+**녹화 중인 파일 (open end)**: 아직 기록 중인 파일(채널의 현재 파일, 또는 `files.growing_hold_sec`(기본 10초) 안에 바뀜)은 열 때의 크기에서 끝나지 않게 보냅니다.
 
 | 요청 | 응답 |
 |---|---|

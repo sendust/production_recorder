@@ -291,7 +291,7 @@ Known limitation: due to ffmpeg muxer behaviour, the field-order metadata of MOV
 
 ## External control
 
-[docs/CONTROL_API.md](docs/CONTROL_API.md) — HTTP REST / one-line GET control / Tally / OSC, with Stream Deck (Companion) and ESP32 examples (Korean).
+[docs/CONTROL_API.en.md](docs/CONTROL_API.en.md) — HTTP REST / one-line GET control / Tally / OSC, with Stream Deck (Companion) and ESP32 examples.
 
 ```bash
 curl http://rec1:8100/api/v1/ctl/1/rec_start
