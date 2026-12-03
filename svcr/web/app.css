@@ -3,6 +3,7 @@
   --bg: #0f1216; --panel: #171b21; --panel2: #1e232b; --line: #2b313b; --text: #e6e9ee;
   --muted: #a7b0bd; --accent: #3d8bfd; --rec: #e5343b; --mon: #22b45a; --warn: #f0a020;
   --err: #d43fd4; --stop: #5b6472; --ok: #22b45a;
+  --card: #1e232b; --card-hd: #282e38;   /* channel cards: a little lighter than the panels */
   --field: #0b0e12; --hdr-bg: #0b0e12ee; --chip: #2a303a; --chip-on: #284a7a; --on-accent: #fff;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
@@ -91,12 +92,12 @@ section.panel.collapsed > .bd { display: none; }
 
 /* ---------------- channel cards ---------------- */
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 12px; }
-.card { background: var(--panel); border: 2px solid var(--line); border-radius: 9px; overflow: hidden; }
+.card { background: var(--card); border: 2px solid var(--line); border-radius: 9px; overflow: hidden; }
 .card.RECORDING { border-color: var(--rec); box-shadow: 0 0 0 1px #e5343b44, 0 0 18px #e5343b22; }
 .card.MONITOR { border-color: #1f6a3c; }
 .card.ERROR { border-color: var(--err); }
 .card.RETRY, .card.STARTING, .card.STOPPING { border-color: var(--warn); }
-.card .hd { display: flex; align-items: center; gap: 8px; padding: 6px 9px; background: var(--panel2); }
+.card .hd { display: flex; align-items: center; gap: 8px; padding: 6px 9px; background: var(--card-hd); }
 .card .hd .name { font-weight: 700; font-size: 15px; }
 .card .hd .id { color: var(--muted); font-family: var(--mono); }
 .state { font: 700 12px var(--mono); padding: 2px 8px; border-radius: 4px; background: var(--stop); color: #fff; }
@@ -293,7 +294,9 @@ table.fx tr[draggable] { cursor: grab; }
 .wstat.ok { color: var(--ok); border: 1px solid #1f5a37; }
 .wstat.bad { color: #ff6b6b; border: 1px solid #6a2a2a; }
 /* gang host: REC / TARGET path slots (rotating when a host has several paths) */
-.pslots { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 6px; margin-top: 6px; }
+/* each slot at most two channel tiles wide (--tw = measured tile width, set by gang.js) */
+.pslots { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.pslots .pslot { flex: 1 1 300px; max-width: calc(2 * var(--tw, 238px) + 8px); }
 .pslot { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; padding: 4px 8px;
   border: 1px solid var(--line); border-left-width: 3px; border-radius: 5px; background: var(--panel2); }
 .pslot.rec { border-left-color: #c0303a; }
@@ -301,7 +304,7 @@ table.fx tr[draggable] { cursor: grab; }
 .pslot .role { flex: none; }
 .pslot .pcnt { flex: none; min-width: 26px; font-size: 11px; color: var(--muted); text-align: center; }
 /* the path area is about one channel tile wide: longer paths scroll */
-.pslot .mq.ppath { flex: 1 1 238px; max-width: 238px; font: 12px var(--mono); color: var(--text); }
+.pslot .mq.ppath { flex: 1 1 238px; max-width: var(--tw, 238px); font: 12px var(--mono); color: var(--text); }
 .pslot.empty .mq.ppath { color: var(--muted); font-style: italic; }
 .pslot .mb { display: inline-flex; align-items: center; gap: 5px; flex: none; margin-left: auto; white-space: nowrap; }
 .pslot .mb i { display: inline-block; width: 70px; height: 8px; background: var(--field); border: 1px solid var(--line);
@@ -454,7 +457,7 @@ button.rdd9btn:not(:disabled) { border-color: #e0a13a; color: #ffd98a; }
       var(--rec) 80%, #ffc2c5 98%, #6a1218 100%) border-box;
   animation: rec-spin 2.4s linear infinite;
 }
-.card.RECORDING { --rec-fill: var(--panel); }
+.card.RECORDING { --rec-fill: var(--card); }
 .tile.RECORDING { --rec-fill: var(--panel2); }
 /* no prefers-reduced-motion opt-out: it is a status indicator, and Windows reports "reduce" whenever
    animation effects are off (common on control-room PCs and over Remote Desktop) */
@@ -475,3 +478,19 @@ button.rdd9btn:not(:disabled) { border-color: #e0a13a; color: #ffd98a; }
   color: var(--text); font-size: 12px; line-height: 1.45; font-family: inherit; font-weight: 400; text-align: left;
   white-space: pre-line; box-shadow: 0 4px 14px #0009; pointer-events: none; }
 .help:hover .tip, .help.open .tip, .help:focus-visible .tip { display: block; }
+
+/* system panel: one REC + one TARGET disk tile, paths in turn, long paths scroll */
+.metric.disk-tile .t .nm { display: inline-flex; gap: 5px; align-items: center; overflow: visible; }
+.metric .t .sub .mq.dpath { font-family: var(--mono); color: #d3dae3; }
+.metric .dcnt { font-size: 11px; color: var(--muted); font-weight: 400; }
+.metric.swap .mq.dpath { animation: pslot-in .45s ease-out; }
+
+/* page host badge (timesync, gang): which server this page runs on */
+.hostbadge { display: inline-flex; align-items: center; gap: 7px; padding: 3px 12px 3px 9px; border-radius: 8px;
+  border: 2px solid var(--accent); background: color-mix(in srgb, var(--accent) 22%, var(--panel2));
+  color: var(--text); font-size: 19px; line-height: 1.2; white-space: nowrap; letter-spacing: .3px;
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 35%, transparent); }
+.hostbadge:empty { display: none; }
+.hostbadge b { font-weight: 800; }
+.hostbadge .hb-ic { font-size: 16px; }
+.hostbadge .hb-os { font: 600 13px var(--mono); color: var(--muted); padding-left: 7px; border-left: 1px solid var(--line); }

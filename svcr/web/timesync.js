@@ -265,10 +265,7 @@ document.getElementById("makestep").onclick = async () => {
 };
 
 (async () => {
-  try {
-    const info = await api("GET", "/api/v1/info");
-    document.getElementById("hostname").textContent = info.host || info.name || "";
-  } catch { /* ignore */ }
+  showHostBadge("hostname");
   showBuild("build");
   clockTick(document.getElementById("clock"));
   await load().catch(e => toast(e.message, true));

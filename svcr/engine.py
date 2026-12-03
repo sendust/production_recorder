@@ -17,6 +17,7 @@ import logging
 import logging.handlers
 import os
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -370,7 +371,8 @@ class Engine:
     def info(self) -> dict:
         srv = self.config.section("server")
         m = self.config.section("mediamtx")
-        return {"name": srv["name"], "version": VERSION, "build": BUILD, "uptime": time.time() - self.started_at,
+        return {"name": srv["name"], "host": socket.gethostname(), "version": VERSION, "build": BUILD,
+                "uptime": time.time() - self.started_at,
                 "nvenc": self.nvenc.status(), "mediamtx": {**self.mtx.status(), "whep_port": m["whep_port"]},
                 "transfer_method": self.config.section("recording").get("transfer_method", "copy"),
                 "transfer_effective": transfer_mod.effective(

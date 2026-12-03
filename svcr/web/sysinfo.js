@@ -19,6 +19,7 @@ class SysPanel {
     this.grid = el("div", { class: "sys-grid" + (this.compact ? " compact" : "") });
     root.append(this.grid);
     window.addEventListener("resize", () => this.redraw());
+    setInterval(() => this.rotate(), 250);
   }
 
   async loadHistory() {
@@ -129,24 +130,60 @@ class SysPanel {
         el("div", { class: "muted" }, c.running ? `UTC 최대 오차 ${fmtMs(c.root_dist_ms)}${c.update_age != null ? ` · ${Math.round(c.update_age)}초 전 갱신` : ""}` : ""));
     }
 
-    (s.disks || []).forEach((d, i) => {
-      t = this.tile(`disk:${d.paths.join("|")}`, "disk");
-      const pct = d.total ? (1 - d.free / d.total) * 100 : 0;
-      const roles = d.roles.map(r => r === "rec" ? "REC" : "TARGET").join("+") || "-";
-      this.setText(t, d.paths.join(", "), roles,
-        d.ok ? `여유 ${fmt.bytes(d.free)} / ${fmt.bytes(d.total)}` : `오류: ${d.error}`,
-        `${d.paths.join("\n")}\n${roles}${d.stale ? " (응답 지연)" : ""}`);
-      const nCh = new Set(d.recording.map(r => r.name)).size;
-      const est = d.est_sec !== null && d.est_sec !== undefined
-        ? `녹화 가능 ${fmt.longDur(d.est_sec)} · ${nCh}ch ${d.rate_mbps.toFixed(0)} Mbps`
-        : `전체 ${d.channels_all}ch 녹화 시 ${d.est_all_sec ? fmt.longDur(d.est_all_sec) : "-"}`;
-      const cls = pct > 95 ? "full" : pct > 85 ? "hi" : "";
-      t.body.replaceChildren(el("div", { class: "bar" }, el("i", { class: cls, style: `width:${pct.toFixed(1)}%` })),
-        el("div", { class: "est" + (d.est_sec ? " on" : "") }, est),
-        el("div", { class: "muted" }, `${(100 - pct).toFixed(1)}% 남음${d.stale ? " · 응답 지연" : ""}`));
-    });
+    // one REC and one TARGET tile; several paths of a role are shown in turn (see rotate())
+    for (const role of ["rec", "target"]) {
+      const items = diskRolePaths(s.disks, role);
+      if (!items.length) continue;
+      t = this.tile(`disk:${role}`, "disk");
+      if (!t.mq) {
+        t.mq = marquee("dpath"); t.cnt = el("span", { class: "dcnt mono" });
+        t.name.replaceChildren(el("span", { class: `role ${role}` }, role === "rec" ? "REC" : "TARGET"), t.cnt);
+        t.sub.replaceChildren(t.mq);
+        t.idx = 0; t.t0 = performance.now();
+      }
+      const cur = t.items && t.items[t.idx] && t.items[t.idx].path;
+      t.items = items;
+      const i = items.findIndex(x => x.path === cur);
+      this.diskTile(t, role, i < 0 ? 0 : i, i < 0);
+    }
 
     for (const [k, tl] of Object.entries(this.tiles)) if (!tl.seen) { tl.node.remove(); delete this.tiles[k]; }
+  }
+
+  // disk tile for item idx of t.items; restart = a new path is shown (marquee from the start)
+  diskTile(t, role, idx, restart) {
+    t.idx = idx;
+    const { path, disk: d } = t.items[idx];
+    if (restart) {
+      t.t0 = performance.now(); t.mq._t0 = t.t0;
+      t.node.classList.remove("swap"); void t.node.offsetWidth; t.node.classList.add("swap");
+    }
+    t.cnt.textContent = t.items.length > 1 ? `${idx + 1}/${t.items.length}` : "";
+    const label = role === "rec" ? "REC" : "TARGET";
+    const others = t.items.map((x, j) => `${j === idx ? "▶ " : "   "}${x.path}`).join("\n");
+    mqSet(t.mq, path, "");
+    const pct = d.total ? (1 - d.free / d.total) * 100 : 0;
+    t.val.textContent = d.ok ? `여유 ${fmt.bytes(d.free)} / ${fmt.bytes(d.total)}` : `오류: ${d.error}`;
+    t.node.title = `${label} 경로 (${t.items.length}개)\n${others}${d.stale ? "\n(응답 지연)" : ""}`;
+    const nCh = new Set((d.recording || []).map(r => r.name)).size;
+    const est = d.est_sec !== null && d.est_sec !== undefined
+      ? `녹화 가능 ${fmt.longDur(d.est_sec)} · ${nCh}ch ${(d.rate_mbps || 0).toFixed(0)} Mbps`
+      : `전체 ${d.channels_all}ch 녹화 시 ${d.est_all_sec ? fmt.longDur(d.est_all_sec) : "-"}`;
+    const cls = pct > 95 ? "full" : pct > 85 ? "hi" : "";
+    t.body.replaceChildren(el("div", { class: "bar" }, el("i", { class: cls, style: `width:${pct.toFixed(1)}%` })),
+      el("div", { class: "est" + (d.est_sec ? " on" : "") }, est),
+      el("div", { class: "muted" }, `${(100 - pct).toFixed(1)}% 남음${d.stale ? " · 응답 지연" : ""}`));
+  }
+
+  // next path once the current one has been shown for PSLOT_MIN_MS / one marquee cycle
+  rotate() {
+    const now = performance.now();
+    for (const role of ["rec", "target"]) {
+      const t = this.tiles[`disk:${role}`];
+      if (!t || !t.items || t.items.length < 2) continue;
+      if (now - t.t0 >= Math.max(PSLOT_MIN_MS, t.mq._dur || 0))
+        this.diskTile(t, role, (t.idx + 1) % t.items.length, true);
+    }
   }
 
   // series: [{pts: [[t, v]], color}], values in [0, max]; bars: fractions 0..1

@@ -27,18 +27,10 @@ function hostSys(h) {
 // REC / TARGET path slots: one display area per role. When a host has several rec (or
 // target) paths the slot shows them in turn; a path wider than the slot (about one tile)
 // scrolls once, and the next path follows when the scroll cycle is over.
-const PSLOT_MIN_MS = 5000;
 
 // [{path, disk}] for a role; hosts older than the rec_paths/target_paths report fall back to
 // every path of a disk that has the role
-function rolePaths(h, role) {
-  const out = [];
-  for (const d of (h.sys && h.sys.disks) || []) {
-    const list = d[`${role}_paths`] || ((d.roles || []).includes(role) ? d.paths : []);
-    for (const p of list) if (!out.some(x => x.path === p)) out.push({ path: p, disk: d });
-  }
-  return out.sort((a, b) => a.path.localeCompare(b.path));
-}
+function rolePaths(h, role) { return diskRolePaths(h.sys && h.sys.disks, role); }
 
 function pslot(role) {
   const s = { role, items: [], idx: 0, t0: 0,
@@ -244,6 +236,9 @@ function render() {
     if (h.sys) hn.pslots.forEach(x => pslotUpdate(x, rolePaths(h, x.role)));
     hn.tiles.className = "tiles" + (LIVE_ON ? " live" : "");
     h.channels.forEach((c, ci) => place(hn.tiles, tile(h, c), ci));
+    // path slots are limited to two tile widths: tell the CSS the real (1fr) tile width
+    const ft = hn.tiles.firstElementChild;
+    if (ft && ft.offsetWidth && hn.tw !== ft.offsetWidth) { hn.tw = ft.offsetWidth; hn.sec.style.setProperty("--tw", `${hn.tw}px`); }
     place(root, hn.sec, hi);
   });
   for (const [k, t] of TILES) if (!t.seen) { t.node.remove(); TILES.delete(k); }
@@ -355,6 +350,7 @@ function setTheme(t) {
 (async function boot() {
   clockTick(document.getElementById("clock"));
   showBuild("build");
+  showHostBadge("hostBadge");
   document.getElementById("liveChk").onchange = e => setLive(e.target.checked);
   const r = await api("GET", "/api/v1/gang");
   HOSTS = r.hosts; GCFG = r.config;

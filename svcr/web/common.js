@@ -311,3 +311,32 @@ function mqFit(box) {
   mqPhase(box);
   box.classList.add("run");
 }
+
+// REC / TARGET paths of a host's disk report: [{path, disk}] sorted by path. Hosts older than
+// the rec_paths / target_paths fields fall back to every path of a disk that has the role.
+// Used by the system panel (one REC + one TARGET tile) and the gang host path slots, which show
+// the paths in turn: PSLOT_MIN_MS per path, or one marquee cycle when the path scrolls.
+const PSLOT_MIN_MS = 5000;
+function diskRolePaths(disks, role) {
+  const out = [];
+  for (const d of disks || []) {
+    const list = d[`${role}_paths`] || ((d.roles || []).includes(role) ? d.paths : []);
+    for (const p of list) if (!out.some(x => x.path === p)) out.push({ path: p, disk: d });
+  }
+  return out.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+// big "which host is this page on" badge: configured server name, plus the OS hostname when it
+// differs (timesync / gang pages)
+async function showHostBadge(id) {
+  const node = document.getElementById(id);
+  if (!node) return;
+  try {
+    const info = await api("GET", "/api/v1/info");
+    const name = info.name || info.host || "?";
+    const os = info.host && info.host.toLowerCase() !== String(name).toLowerCase() ? info.host : "";
+    node.replaceChildren(el("span", { class: "hb-ic" }, "🖥"), el("b", {}, name), os ? el("span", { class: "hb-os" }, os) : "");
+    node.title = `이 페이지를 실행 중인 호스트: ${name}${os ? ` (hostname ${os})` : ""}\n${location.host}`;
+    document.title = `${name} · ${document.title.replace(/^.* · /, "")}`;
+  } catch { node.textContent = location.hostname; }
+}
