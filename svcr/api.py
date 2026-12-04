@@ -22,6 +22,7 @@ from .codecs import PRORES_PROFILES, codec_catalog
 from .config import ConfigError
 from .devices import list_decklink, list_formats
 from .files import FileError, FileManager, who
+from .usbmount import UsbError
 from .engine import ALL_ACTIONS, VERSION
 from .mediamtx import yaml_snippet
 from .osc import short_state
@@ -231,7 +232,8 @@ def create_app(engine) -> FastAPI:
     def put_file_favorites(request: Request, favs: List[dict] = Body(...)):
         """Replace the favourite list: [{"name": "NAS", "path": "/mnt/nas"}]."""
         def mutate(cfg):
-            cfg.setdefault("files", {})["favorites"] = favs
+            # mounted USB volumes are listed with the favourites but never stored
+            cfg.setdefault("files", {})["favorites"] = [f for f in favs if not (isinstance(f, dict) and f.get("usb"))]
         try:
             engine.config.update(mutate)
         except ConfigError as e:
@@ -243,6 +245,38 @@ def create_app(engine) -> FastAPI:
 
     MEDIA_TYPES = {".mxf": "application/mxf", ".mov": "video/quicktime", ".mp4": "video/mp4",
                    ".ts": "video/mp2t", ".m2ts": "video/mp2t", ".wav": "audio/wav"}
+
+    # ------------------------------------------------------------------ removable USB storage
+    def _usb(fn, *a, what: str, request: Request):
+        try:
+            return fn(*a)
+        except UsbError as e:
+            log.warning("usb: %s refused %s: %s", what, who(_client(request)), e)
+            raise HTTPException(e.status, str(e))
+
+    @app.get("/api/v1/usb", tags=["files"])
+    def usb_list(force: bool = False):
+        """USB disks / partitions (only devices attached through USB are looked at), mount state,
+        and stale svcr mounts whose device was pulled out."""
+        return engine.files.usb.scan(force)
+
+    @app.post("/api/v1/usb/mount", tags=["files"])
+    def usb_mount(request: Request, body: dict = Body(...)):
+        """`{"dev": "/dev/sdb1"}` → mounted read-write at `<files.usb_mount_base>/<label>`
+        (FAT32 / exFAT / NTFS / HFS+ / HFS)."""
+        dev = str(body.get("dev", ""))
+        out = _usb(engine.files.usb.mount, dev, what=f"mount {dev}", request=request)
+        log.info("usb: mount %s -> %s%s %s", dev, out["mountpoint"], " (ro)" if out["ro"] else "", who(_client(request)))
+        return out
+
+    @app.post("/api/v1/usb/unmount", tags=["files"])
+    def usb_unmount(request: Request, body: dict = Body(...)):
+        """`{"mountpoint": "/media/svcr/CARD"}` → sync + unmount (refused while a channel path,
+        a recording or a copy job uses it)."""
+        mp = str(body.get("mountpoint", ""))
+        out = _usb(engine.files.usb.unmount, mp, engine.files.usb_busy, what=f"unmount {mp}", request=request)
+        log.info("usb: unmount %s (%s) %s", mp, out["dev"], who(_client(request)))
+        return out
 
     @app.api_route("/api/v1/files/raw/{path:path}", methods=["GET", "HEAD"], tags=["files"])
     def file_raw(path: str, request: Request, download: bool = False):

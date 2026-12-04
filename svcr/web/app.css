@@ -498,3 +498,22 @@ button.rdd9btn:not(:disabled) { border-color: #e0a13a; color: #ffd98a; }
 .hostbadge b { font-weight: 800; }
 .hostbadge .hb-ic { font-size: 16px; }
 .hostbadge .hb-os { font: 600 13px var(--mono); color: var(--muted); padding-left: 7px; border-left: 1px solid var(--line); }
+
+/* Media browser: USB storage dialog */
+.modal:has(.usb-list) { width: min(900px, 100%); }
+.usb-list { display: flex; flex-direction: column; gap: 4px; max-height: 60vh; overflow: auto; }
+.usb-list.busy { opacity: .6; pointer-events: none; }
+.usb-disk { margin-top: 8px; padding: 4px 2px; border-bottom: 1px solid var(--line); }
+.usb-disk:first-child { margin-top: 0; }
+.usb-part { display: flex; align-items: center; gap: 10px; padding: 5px 8px 5px 22px; border-radius: 6px; flex-wrap: wrap; }
+.usb-part.on { background: color-mix(in srgb, var(--ok, #3fb950) 14%, transparent); }
+.usb-part.off { opacity: .6; }
+.usb-part.stale { background: color-mix(in srgb, #f0883e 18%, transparent); padding-left: 8px; }
+.usb-name { font-weight: 700; min-width: 110px; }
+.usb-fs { font: 600 12px var(--mono); padding: 1px 6px; border: 1px solid var(--line); border-radius: 4px; }
+.usb-mp { color: var(--ok, #3fb950); }
+.usb-note { margin-top: 10px; font-size: 12px; }
+button.usbbtn { font-weight: 700; }
+/* main page: host name badge (top left) */
+header.top h1.hostbadge { margin: 0; font-size: 22px; padding: 4px 14px 4px 10px; }
+header.top h1.hostbadge .hb-ic { font-size: 18px; }

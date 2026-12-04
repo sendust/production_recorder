@@ -547,7 +547,7 @@ async function boot() {
   try {
     S.info = await api("GET", "/api/v1/info");
     S.whepPort = S.info.mediamtx.whep_port;
-    document.getElementById("hostname").textContent = S.info.name;
+    renderHostBadge(document.getElementById("hostname"), S.info);
     document.getElementById("build").replaceChildren(buildBadge(S.info.build, "build"));
     document.title = `${S.info.name} — SVCR`;
   } catch { /* server down */ }

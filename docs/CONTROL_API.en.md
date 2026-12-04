@@ -104,6 +104,9 @@ values: REC | MON | STOP | WAIT (starting/stopping/retrying) | ERR
 | POST | `/api/v1/files/rdd9` | add an RDD9 conversion job `{"paths": ["/rec/a.mxf"], "dest": "/mnt/nas/x"}`: rewraps with `bmxtranswrap -t rdd9` and saves under the same name in dest. MPEG-2 422P@HL Long GOP MXF only (400), 503 without bmxtranswrap, 409 on an existing name. Shares the copy job list (`kind: "rdd9"`) |
 | POST | `/api/v1/files/copy/<id>/cancel` | cancel a copy / conversion (only the file in progress is removed) |
 | POST | `/api/v1/files/copy/clear` | clear finished jobs |
+| GET | `/api/v1/usb[?force=true]` | USB disks/partitions (`devices[].parts[]`: `dev`, `fs`, `label`, `size`, `mounted`, `mountpoint`, `ro`, `supported`, `reason`) and `stale` mounts whose device was pulled out. Only devices attached through USB are examined |
+| POST | `/api/v1/usb/mount` | `{"dev": "/dev/sdb1"}` → mounted read-write at `<files.usb_mount_base>/<volume label>` (FAT32/exFAT/NTFS/HFS+/HFS). 404 if not a USB partition, 409 if already mounted. Response `mountpoint`, `ro`, `warning` |
+| POST | `/api/v1/usb/unmount` | `{"mountpoint": "/media/svcr/CARD"}` → sync, then unmount. 409 while a channel path, a recording or a copy job uses it |
 
 All file operations (mkdir, rename, move, delete, copy added/done/failed/cancelled, list cleared, favourites changed) are written to the audit log. Each line contains the target path and the requesting client IP; refused requests are logged as WARNING with the reason.
 E.g. `files: delete /mnt/raid0/a.mxf (client 10.0.0.21)`, `copy #3 done: … -> /mnt/nas (client 10.0.0.21)`.

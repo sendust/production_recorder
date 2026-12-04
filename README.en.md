@@ -175,6 +175,16 @@ Media browser (sVCR) — file explorer (main page, between the schedule card and
     (default 10; Settings → "Media browser 기록 중 판정 유지 (초)", 2–120, applies live).
     bmxtranswrap `--gf-delay 2` writes in bursts about every 2 s and SMB updates mtime late, so the old "mtime within 2 s" rule made the mark blink on and off.
     The mark disappears this long after the transfer ends.
+- **USB storage** ("💾 USB" in the bottom pane header): lists disks and partitions attached through USB, with mount / eject.
+  - FAT32 (vfat) / exFAT / NTFS (kernel ntfs3, else ntfs-3g) / HFS+ / HFS are mounted **read-write** at `files.usb_mount_base` (default `/media/svcr`)`/<volume label>`
+    (`rw,nosuid,nodev,noexec,noatime,umask=000`, UTF-8 file names). Mounted volumes appear in the bottom pane list as `💾 name (USB)` and can be copy / RDD9 targets.
+  - Eject (⏏): sync, then unmount. Refused while a channel's rec/target path, a file being recorded, or a running copy/conversion uses the volume.
+    A volume pulled out without unmounting shows as "⚠ 분리됨" (detached) and "정리" (clean up) removes it (lazy umount).
+  - A read-only result is explained: journaled HFS+ (the Linux kernel cannot write it — disable journaling on macOS); NTFS left by Windows fast startup / without safe removal is refused (run chkdsk on Windows).
+  - **SAN safety**: even with hundreds of block devices, only the `/sys/block` links are read to pick the disks below a USB controller (no other device is opened or probed);
+    lsblk runs with just those USB disks named (5 s timeout, up to 32 USB disks · 32 partitions each). The device list is read only while the dialog is open (every 2 s),
+    and mount requests are re-checked on the server: anything that is not a USB partition (SAN LUN, system disk, RAID/LVM member) is refused.
+  - Without root the server mounts through `udisksctl` (udisks picks the mount point). API: `GET /api/v1/usb`, `POST /api/v1/usb/mount`, `POST /api/v1/usb/unmount`.
 - Transfer, copy and conversion progress bars have a light sweep from left to right while the job runs.
 
 Common to all pages:
@@ -182,6 +192,7 @@ Common to all pages:
   so you can confirm right after a restart that the latest code is live. If there were uncommitted changes at start, "수정됨" (modified, orange) is added; hovering shows the full commit, subject and server start time.
   Gang also shows each registered host's version next to its host name. API: `build` in `/api/v1/info`, `host.build` in `/api/v1/status`.
 - The main page gives the system · channels · schedule · Media browser · log sections slightly different background and header colours so they are easy to tell apart.
+- The host name is shown as a large badge at the top left.
 - The system section shows one REC tile and one TARGET tile; when several paths are registered they cycle, and long paths scroll horizontally.
 
 Gang page:

@@ -332,11 +332,17 @@ async function showHostBadge(id) {
   const node = document.getElementById(id);
   if (!node) return;
   try {
-    const info = await api("GET", "/api/v1/info");
-    const name = info.name || info.host || "?";
-    const os = info.host && info.host.toLowerCase() !== String(name).toLowerCase() ? info.host : "";
-    node.replaceChildren(el("span", { class: "hb-ic" }, "🖥"), el("b", {}, name), os ? el("span", { class: "hb-os" }, os) : "");
-    node.title = `이 페이지를 실행 중인 호스트: ${name}${os ? ` (hostname ${os})` : ""}\n${location.host}`;
-    document.title = `${name} · ${document.title.replace(/^.* · /, "")}`;
+    renderHostBadge(node, await api("GET", "/api/v1/info"));
+    document.title = `${node.dataset.name} · ${document.title.replace(/^.* · /, "")}`;
   } catch { node.textContent = location.hostname; }
+}
+
+// big, clearly visible "which host is this" badge (main / gang / timesync pages)
+function renderHostBadge(node, info) {
+  const name = info.name || info.host || "?";
+  const os = info.host && info.host.toLowerCase() !== String(name).toLowerCase() ? info.host : "";
+  node.classList.add("hostbadge");
+  node.dataset.name = name;
+  node.replaceChildren(el("span", { class: "hb-ic" }, "🖥"), el("b", {}, name), os ? el("span", { class: "hb-os" }, os) : "");
+  node.title = `이 페이지를 실행 중인 호스트: ${name}${os ? ` (hostname ${os})` : ""}\n${location.host}`;
 }

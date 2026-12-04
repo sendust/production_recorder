@@ -275,7 +275,11 @@ function renderGlobal() {
       "파일 크기나 수정 시각이 바뀐 뒤 이 시간 동안은 '기록 중' 으로 봅니다 (2 ~ 120, 기본 10).\n\n" +
       "다른 호스트가 공유 폴더(samba)로 bmxtranswrap 전송하는 파일은 약 2초 간격으로 몰아서 써지므로, 이 값이 짧으면 " +
       "'⇣ 수신중' 표시가 켜졌다 꺼졌다 합니다. 기록 중인 파일은 재생 시 open end 로 따라가고, 이동/삭제/이름 변경이 막힙니다.\n" +
-      "전송이 끝난 뒤 이 시간이 지나야 표시가 사라집니다. 이 호스트가 녹화하는 파일 (● 녹화중) 은 이 값과 관계없이 녹화가 끝날 때까지 표시."));
+      "전송이 끝난 뒤 이 시간이 지나야 표시가 사라집니다. 이 호스트가 녹화하는 파일 (● 녹화중) 은 이 값과 관계없이 녹화가 끝날 때까지 표시.""),
+    field("USB 마운트 위치", bind(CFG.files, "usb_mount_base", "text", { placeholder: "/media/svcr" }),
+      "Media browser 아래 창의 '💾 USB' 로 마운트한 USB 저장장치가 <이 폴더>/<볼륨 이름> 에 연결됩니다 (기본 /media/svcr).\n\n" +
+      "FAT32 / exFAT / NTFS / HFS+ 를 읽기/쓰기로 마운트하고, 마운트된 볼륨은 아래 창 목록에 💾 로 나타납니다. " +
+      "시스템 폴더(/etc, /usr, /var …)는 쓸 수 없습니다. 이미 마운트된 볼륨에는 다음 마운트부터 적용."));
   const x = CFG.proxy;
   const x264In = bind(x, "x264_preset", "select", { options: ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium"].map(v => ({ value: v, label: v })) });
   const syncEnc = () => { x264In.disabled = x.video_encoder !== "libx264"; };

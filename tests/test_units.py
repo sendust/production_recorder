@@ -553,3 +553,92 @@ def test_grow_tracker_hold():
     # mtime recent on first sight (a file that is written right now)
     assert g.growing("/g", st(1, t0 - 3), t0, hold) is True
     assert g.growing("/g", st(1, t0 - 3), t0 + 7.5, hold) is False
+
+
+def test_usb_discovery_mount_unmount(tmp_path):
+    """USB disks are found from sysfs links only (300 fake SAN LUNs are never passed to lsblk),
+    mounts get rw options per filesystem, non-USB devices are refused."""
+    import json as _json
+    import types
+    from svcr import usbmount as um
+
+    sysr = tmp_path / "sys"
+    (sysr / "block").mkdir(parents=True)
+    devs = sysr / "devices"
+    def disk(name, path):
+        d = devs / path / name
+        d.mkdir(parents=True)
+        os.symlink(os.path.relpath(d, sysr / "block"), sysr / "block" / name)
+    disk("sda", "pci0000:00/0000:00:17.0/ata1/host0/target0:0:0/0:0:0:0/block")
+    for i in range(300):   # SAN LUNs behind an FC HBA
+        disk(f"sd{chr(98 + i // 26)}{chr(97 + i % 26)}", f"pci0000:00/0000:3b:00.0/host7/rport-7:0-{i}/target7:0:{i}/block")
+    disk("sdz", "pci0000:00/0000:00:14.0/usb2/2-1/2-1:1.0/host9/target9:0:0/9:0:0:0/block")
+    disk("sdy", "pci0000:00/0000:00:14.0/usb2/2-2/2-2:1.0/host10/target10:0:0/10:0:0:0/block")
+    (sysr / "class" / "block" / "sdy1" / "holders" / "md5").mkdir(parents=True)   # RAID member
+
+    mountinfo = tmp_path / "mountinfo"
+    mountinfo.write_text("29 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw\n")
+    base = tmp_path / "media"
+    calls = []
+    lsblk = {"blockdevices": [
+        {"name": "sdy", "path": "/dev/sdy", "size": 1000, "children": [
+            {"name": "sdy1", "path": "/dev/sdy1", "size": 900, "fstype": "linux_raid_member"}]},
+        {"name": "sdz", "path": "/dev/sdz", "size": 64e9, "vendor": "SanDisk ", "model": "Ultra", "children": [
+            {"name": "sdz1", "path": "/dev/sdz1", "size": 63e9, "fstype": "exfat", "label": "CARD 1/A"},
+            {"name": "sdz2", "path": "/dev/sdz2", "size": 1e9, "fstype": "ntfs", "label": ""},
+            {"name": "sdz3", "path": "/dev/sdz3", "size": 1e8, "fstype": "ext4"}]}]}
+
+    def runner(cmd, timeout=None):
+        calls.append(cmd)
+        if cmd[0] == "lsblk":
+            return types.SimpleNamespace(returncode=0, stdout=_json.dumps(lsblk), stderr="")
+        if cmd[0] == "mount":
+            dev, mp = cmd[-2], cmd[-1]
+            with open(mountinfo, "a") as f:
+                f.write(f"40 29 8:9 / {mp.replace(' ', chr(92) + '040')} rw,nosuid - {cmd[2]} {dev} rw\n")
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        if cmd[0] == "umount":
+            lines = [l for l in mountinfo.read_text().splitlines() if f" {cmd[-1].replace(' ', chr(92) + '040')} " not in l]
+            mountinfo.write_text("\n".join(lines) + "\n")
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        raise AssertionError(cmd)
+
+    m = um.UsbManager(lambda: str(base), sys_root=str(sysr), mountinfo=str(mountinfo), runner=runner, is_root=True)
+    assert m.usb_disks() == ["sdy", "sdz"]
+    scan = m.scan()
+    assert calls[0] == ["lsblk", "-J", "-b", "-o", calls[0][4], "/dev/sdy", "/dev/sdz"]   # only the USB disks
+    parts = {p["dev"]: p for d in scan["devices"] for p in d["parts"]}
+    assert not parts["/dev/sdy1"]["supported"] and "RAID" in parts["/dev/sdy1"]["reason"]
+    assert not parts["/dev/sdz3"]["supported"] and parts["/dev/sdz1"]["supported"] and parts["/dev/sdz2"]["fs"] == "NTFS"
+
+    with pytest.raises(um.UsbError):
+        m.mount("/dev/sda2")                      # system / SAN disk: not a USB partition
+    with pytest.raises(um.UsbError):
+        m.mount("/dev/sdz3")                      # ext4: unsupported
+    r = m.mount("/dev/sdz1")
+    assert r["mountpoint"] == str(base / "CARD 1_A") and not r["ro"]
+    mcmd = calls[-1]
+    assert mcmd[:3] == ["mount", "-t", "exfat"] and "rw," in mcmd[4] and "umask=000" in mcmd[4] and "iocharset=utf8" in mcmd[4]
+    r2 = m.mount("/dev/sdz2")
+    assert calls[-1][2] == "ntfs3" and r2["mountpoint"] == str(base / "sdz2")
+    with pytest.raises(um.UsbError):
+        m.mount("/dev/sdz1")                      # already mounted
+    vols = m.mounted_volumes()
+    assert {v["mountpoint"] for v in vols} == {str(base / "CARD 1_A"), str(base / "sdz2")}
+
+    with pytest.raises(um.UsbError) as e:
+        m.unmount(r["mountpoint"], lambda mp: "복사 작업")
+    assert e.value.status == 409
+    m.unmount(r["mountpoint"])
+    assert calls[-1] == ["umount", r["mountpoint"]] and not os.path.exists(r["mountpoint"])
+
+    # pulled out without unmounting -> listed as stale, cleaned up with a lazy unmount
+    lsblk["blockdevices"].pop()
+    scan = m.scan(force=True)
+    assert [s["mountpoint"] for s in scan["stale"]] == [str(base / "sdz2")]
+    m.unmount(str(base / "sdz2"))
+    assert calls[-1] == ["umount", "-l", str(base / "sdz2")]
+
+    assert um.parse_mountinfo("1 2 3:4 / /a\\040b rw - vfat /dev/sdc1 rw\n")[0]["mountpoint"] == "/a b"
+    assert [t for t, _ in um.mount_options("hfsplus", 0, 0)] == ["hfsplus"]
+    assert "utf8=1" in um.mount_options("vfat", 0, 0)[0][1]

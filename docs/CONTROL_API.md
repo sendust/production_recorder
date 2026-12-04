@@ -101,6 +101,9 @@ GET /api/v1/tally?format=json -> {"1":"REC","2":"MON","3":"STOP"}
 | POST | `/api/v1/files/rdd9` | RDD9 변환 작업 추가 `{"paths": ["/rec/a.mxf"], "dest": "/mnt/nas/x"}`: `bmxtranswrap -t rdd9` 로 다시 감싸 dest 에 같은 이름으로 저장. MPEG-2 422P@HL Long GOP MXF 만(400), bmxtranswrap 없으면 503, 같은 이름 409. 복사와 같은 작업 목록(`kind: "rdd9"`) |
 | POST | `/api/v1/files/copy/<id>/cancel` | 복사 / 변환 취소 (진행 중이던 파일만 지움) |
 | POST | `/api/v1/files/copy/clear` | 끝난 작업 목록 지우기 |
+| GET | `/api/v1/usb[?force=true]` | USB 디스크/파티션 목록 (`devices[].parts[]`: `dev`, `fs`, `label`, `size`, `mounted`, `mountpoint`, `ro`, `supported`, `reason`), 언마운트 없이 뽑힌 마운트 `stale`. USB 로 연결된 장치만 조사 |
+| POST | `/api/v1/usb/mount` | `{"dev": "/dev/sdb1"}` → `<files.usb_mount_base>/<볼륨 이름>` 에 읽기/쓰기 마운트 (FAT32/exFAT/NTFS/HFS+/HFS). USB 파티션이 아니면 404, 이미 마운트 409. 응답 `mountpoint`, `ro`, `warning` |
+| POST | `/api/v1/usb/unmount` | `{"mountpoint": "/media/svcr/CARD"}` → sync 후 언마운트. 채널 경로·녹화·복사 작업이 쓰고 있으면 409 |
 
 파일 작업(폴더 만들기·이름 바꾸기·이동·삭제·복사 추가/완료/실패/취소·목록 지우기·즐겨찾기 변경)은 모두 감사 로그로 남습니다. 각 줄에 대상 경로와 요청한 클라이언트 IP 가 들어가고, 거부된 요청은 사유와 함께 WARNING 으로 남습니다.
 예: `files: delete /mnt/raid0/a.mxf (client 10.0.0.21)`, `copy #3 done: … -> /mnt/nas (client 10.0.0.21)`.

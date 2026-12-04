@@ -21,6 +21,8 @@ import threading
 import time
 from typing import Dict, List, Optional
 
+from .usbmount import DEFAULT_BASE as USB_BASE, UsbManager
+
 log = logging.getLogger("svcr.files")
 GROWING_HOLD_DEFAULT = 10.0   # s: a file that changed this recently is still being written (config files.growing_hold_sec)
 
@@ -95,10 +97,12 @@ def who(client: str) -> str:
     return f"(client {client or '?'})"
 
 
+
 class FileManager:
     def __init__(self, engine):
         self.engine = engine
         self.grow = GrowTracker()
+        self.usb = UsbManager(lambda: self.engine.config.section("files").get("usb_mount_base") or USB_BASE)
         self._rdd9: Dict[str, tuple] = {}    # realpath -> (size, mtime, ok)
 
     def rdd9_ok(self, real: str, st: Optional[os.stat_result] = None) -> bool:
@@ -133,11 +137,29 @@ class FileManager:
         return sorted(out.values(), key=lambda r: r["path"])
 
     def favorites(self) -> List[dict]:
+        """Configured favourites, then mounted USB volumes (usb: true, not stored in config)."""
         out = []
         for f in self.engine.config.section("files").get("favorites", []):
             out.append({"name": f["name"], "path": f["path"], "real": os.path.realpath(f["path"]),
                         "exists": os.path.isdir(f["path"])})
+        for v in self.usb.mounted_volumes():
+            mp = v["mountpoint"]
+            out.append({"name": os.path.basename(mp) or mp, "path": mp, "real": os.path.realpath(mp),
+                        "exists": os.path.isdir(mp), "usb": True, "dev": v["dev"], "ro": v["ro"]})
         return out
+
+    def usb_busy(self, mountpoint: str) -> Optional[str]:
+        """Why a USB volume can't be unmounted now (None = free)."""
+        mp = mountpoint.rstrip("/") + "/"
+        inside = lambda p: bool(p) and (os.path.realpath(p) + "/").startswith(mp)
+        for ch in self.engine.config.get()["channels"]:
+            if inside(ch.get("rec_path")) or inside(ch.get("target_path")):
+                return f"채널 '{ch['name']}' 의 녹화/전송 경로"
+        if any(inside(p) for p in self._rec_paths()):
+            return "녹화 중인 파일"
+        if any(inside(p) for p in self.engine.copier.active_paths()):
+            return "복사 / 변환 작업 진행 중"
+        return None
 
     def _all_roots(self) -> List[str]:
         roots = [r["path"] for r in self.roots()] + [f["real"] for f in self.favorites()]

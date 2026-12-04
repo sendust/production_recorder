@@ -77,7 +77,8 @@ DEFAULTS: Dict[str, Any] = {
     # copy_limit_mbps: explorer copy speed cap (0 = unlimited)
     # growing_hold_sec: a file that grew / changed within this many seconds is "being written"
     #   (REC / 수신중 mark, open-end playback, protected from move/delete)
-    "files": {"favorites": [], "copy_limit_mbps": 0, "growing_hold_sec": 10},
+    # usb_mount_base: USB volumes mounted from the Media browser go to <base>/<label>
+    "files": {"favorites": [], "copy_limit_mbps": 0, "growing_hold_sec": 10, "usb_mount_base": "/media/svcr"},
     # proxy encoder (per channel switch channels[].proxy): low-res H.264 + catalog JPEGs
     "proxy": dict(proxy_mod.PROXY_DEFAULTS),
     "channels": [],
@@ -230,6 +231,10 @@ def normalize(raw: dict) -> dict:
             raise ValueError
     except (TypeError, ValueError):
         errors.append("files.growing_hold_sec must be between 2 and 120 seconds")
+    base = os.path.normpath(str(cfg["files"].get("usb_mount_base") or "/media/svcr").strip())
+    if not base.startswith("/") or base == "/" or any(base == d or base.startswith(d + "/") for d in FAVORITE_DENY):
+        errors.append(f"files.usb_mount_base: '{base}' must be an absolute folder outside system folders (e.g. /media/svcr)")
+    cfg["files"]["usb_mount_base"] = base
 
     cfg["proxy"] = proxy_mod.validate(cfg["proxy"], errors)
 

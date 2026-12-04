@@ -71,6 +71,7 @@ class FxPane {
     const b = (label, fn, cls, title) => el("button", { class: "small " + (cls || ""), title, onclick: fn }, label);
     this.rootSel = el("select", { class: "fx-root" });
     this.rootSel.onchange = () => this.kind === "rec" ? this.open(this.rootSel.value) : this.pickFav(this.rootSel.value);
+    this.rootSel.addEventListener("change", () => this.kind === "fav" && this.favButtons());
     this.crumb = el("span", { class: "fx-crumb mono" });
     this.info = el("span", { class: "fx-info" });
     this.sortSel = el("select", {}, ...FX_SORTS.map(([v, l]) => el("option", { value: v }, l)));
@@ -99,7 +100,10 @@ class FxPane {
       b("☆ 추가", () => this.editFav(null), "", "즐겨찾기 추가"),
       this.favEdit = b("편집", () => this.editFav(this.currentFav()), "", "표시 이름 / 경로 변경"),
       this.favDel = b("제거", () => this.removeFav(), "", "즐겨찾기에서 제거 (폴더는 그대로)"),
+      b("💾 USB", () => fxUsbDialog(this), "usbbtn", "USB 저장장치 마운트 / 꺼내기 (FAT32 · exFAT · NTFS · HFS+)"),
+      this.usbEject = b("⏏ 꺼내기", () => this.ejectUsb(), "danger", "이 USB 볼륨을 안전하게 꺼냄 (sync 후 언마운트)"),
     ] : [];
+    if (this.usbEject) this.usbEject.style.display = "none";
     this.fText = el("input", { type: "search", class: "fx-ftext",
       placeholder: "이름 필터 (공백=AND, * ? 와일드카드) · Enter = 하위 폴더까지 검색",
       title: "입력하면 지금 목록을 바로 거름. Enter 또는 🔍: 이 폴더와 모든 하위 폴더에서 검색 (서버)\nEsc: 필터/검색 해제 · ↓: 목록으로\n예) news 0930   *.mxf   CH1_2026-11-30*" });
@@ -245,24 +249,43 @@ class FxPane {
 
   async loadFavs(selectPath) {
     this.favs = await api("GET", "/api/v1/files/favorites");
-    this.rootSel.replaceChildren(...this.favs.map(f => el("option", { value: f.path, title: f.path },
-      `★ ${f.name}${f.exists ? "" : " — 없음"}`)));
-    this.favEdit.disabled = this.favDel.disabled = !this.favs.length;
+    this.rootSel.replaceChildren(...this.favs.map(f => el("option", { value: f.path, title: f.usb ? `${f.dev} → ${f.path}` : f.path },
+      f.usb ? `💾 ${f.name} (USB${f.ro ? ", 읽기 전용" : ""})` : `★ ${f.name}${f.exists ? "" : " — 없음"}`)));
     if (!this.favs.length) { this.data = null; this.crumb.replaceChildren(); this.info.textContent = "";
-      return this.empty("즐겨찾기가 없습니다. '☆ 추가' 로 자주 쓰는 폴더를 등록하세요."); }
+      this.favButtons();
+      return this.empty("즐겨찾기가 없습니다. '☆ 추가' 로 자주 쓰는 폴더를 등록하거나 '💾 USB' 로 USB 저장장치를 마운트하세요."); }
     const f = this.favs.find(x => selectPath && (selectPath === x.path || selectPath.startsWith(x.path + "/")))
       || this.favs[0];
     this.rootSel.value = f.path;
+    this.favButtons();
     lsSet(`${this.key}.sel`, f.path);
     const saved = lsGet(`${this.key}.path`, null);
     await this.open(saved && (saved === f.path || saved.startsWith(f.path + "/")) ? saved : f.path);
   }
 
   currentFav() { return this.favs.find(f => f.path === this.rootSel.value) || null; }
+
+  // 편집 / 제거 for configured favourites, ⏏ 꺼내기 for a mounted USB volume
+  favButtons() {
+    const f = this.currentFav();
+    this.favEdit.disabled = this.favDel.disabled = !f || !!f.usb;
+    this.usbEject.style.display = f && f.usb ? "" : "none";
+  }
+
+  async ejectUsb() {
+    const f = this.currentFav();
+    if (!f || !f.usb || !confirm(`USB '${f.name}' (${f.dev}) 을(를) 꺼낼까요?\n쓰는 중인 데이터를 디스크에 기록한 뒤 언마운트합니다.`)) return;
+    try {
+      await api("POST", "/api/v1/usb/unmount", { mountpoint: f.path });
+      toast(`USB 꺼냄: ${f.name} — 이제 뽑아도 됩니다`);
+    } catch (e) { toast(e.message, true); }
+    lsSet(`${this.key}.path`, null);
+    await this.loadFavs(null);
+  }
   pickFav(path) { lsSet(`${this.key}.sel`, path); this.open(path); }
 
   async saveFavs(list, selectPath) {
-    await api("PUT", "/api/v1/files/favorites", list.map(f => ({ name: f.name, path: f.path })));
+    await api("PUT", "/api/v1/files/favorites", list.filter(f => !f.usb).map(f => ({ name: f.name, path: f.path })));
     lsSet(`${this.key}.path`, null);
     await this.loadFavs(selectPath);
   }
@@ -277,7 +300,7 @@ class FxPane {
     modal(fav ? "즐겨찾기 편집" : "즐겨찾기 추가", body, [{ label: "취소" }, { label: "저장", cls: "primary", action: async () => {
       const item = { name: name.value.trim() || path.value.split("/").pop() || path.value, path: path.value.trim() };
       if (!item.path.startsWith("/")) { toast("절대 경로를 입력하세요", true); return true; }
-      const list = this.favs.filter(f => f !== fav);
+      const list = this.favs.filter(f => f !== fav && !f.usb);
       if (list.some(f => f.path === item.path)) { toast("이미 등록된 경로입니다", true); return true; }
       if (fav) list.splice(this.favs.indexOf(fav), 0, item); else list.push(item);
       try { await this.saveFavs(list, item.path); toast(`즐겨찾기 ${fav ? "변경" : "추가"}: ${item.name}`); }
@@ -288,7 +311,7 @@ class FxPane {
 
   async removeFav() {
     const fav = this.currentFav();
-    if (!fav || !confirm(`즐겨찾기 '${fav.name}' 을(를) 목록에서 뺄까요? (폴더와 파일은 그대로)`)) return;
+    if (!fav || fav.usb || !confirm(`즐겨찾기 '${fav.name}' 을(를) 목록에서 뺄까요? (폴더와 파일은 그대로)`)) return;
     try { await this.saveFavs(this.favs.filter(f => f !== fav), null); toast(`즐겨찾기 제거: ${fav.name}`); }
     catch (e) { toast(e.message, true); }
   }
@@ -698,6 +721,73 @@ class FxPane {
 }
 
 // ---------------------------------------------------------------- copy jobs
+// ---------------------------------------------------------------- USB storage
+// Lists only devices attached through USB (the server never scans SAN / system disks).
+function fxUsbDialog(pane) {
+  const list = el("div", { class: "usb-list" }, el("div", { class: "muted" }, "USB 장치 확인 중…"));
+  const note = el("div", { class: "muted usb-note" });
+  let busy = false, timer = null;
+  const act = async (label, fn) => {
+    if (busy) return; busy = true; list.classList.add("busy");
+    try { await fn(); } catch (e) { toast(`${label}: ${e.message}`, true); }
+    busy = false; list.classList.remove("busy"); await refresh(true);
+  };
+  const draw = (d) => {
+    draw.last = d;
+    const rows = [];
+    for (const s of d.stale || []) rows.push(el("div", { class: "usb-part stale" },
+      el("span", { class: "usb-name" }, "⚠ 분리됨"), el("span", { class: "mono" }, s.mountpoint),
+      el("span", { class: "muted" }, `${s.source} 장치가 언마운트 없이 뽑혔습니다`), el("span", { class: "grow" }),
+      el("button", { class: "small danger", onclick: () => act("정리", () => api("POST", "/api/v1/usb/unmount", { mountpoint: s.mountpoint })) }, "정리 (언마운트)")));
+    for (const disk of d.devices || []) {
+      rows.push(el("div", { class: "usb-disk" }, "🔌 ", el("b", {}, [disk.vendor, disk.model].filter(Boolean).join(" ") || disk.name),
+        el("span", { class: "muted" }, ` ${disk.dev} · ${fmt.bytes(disk.size)}`)));
+      for (const p of disk.parts) {
+        const btns = [];
+        if (p.mounted) {
+          btns.push(el("button", { class: "small", onclick: async () => {
+            modalClose(); await pane.loadFavs(p.mountpoint); } }, "열기"));
+          btns.push(el("button", { class: "small danger", onclick: () => act("꺼내기", async () => {
+            await api("POST", "/api/v1/usb/unmount", { mountpoint: p.mountpoint });
+            toast(`USB 꺼냄: ${p.label || p.name} — 이제 뽑아도 됩니다`);
+            if (pane.currentFav() && pane.currentFav().path === p.mountpoint) lsSet(`${pane.key}.path`, null);
+            await pane.loadFavs(null);
+          }) }, "⏏ 꺼내기"));
+        } else if (p.supported && d.can_mount) {
+          btns.push(el("button", { class: "small primary", onclick: () => act("마운트", async () => {
+            const r = await api("POST", "/api/v1/usb/mount", { dev: p.dev });
+            toast(r.warning ? `마운트: ${r.mountpoint} — ${r.warning}` : `마운트: ${r.mountpoint} (읽기/쓰기)`, !!r.warning);
+            await pane.loadFavs(r.mountpoint);
+          }) }, "마운트"));
+        }
+        rows.push(el("div", { class: "usb-part" + (p.mounted ? " on" : "") + (p.supported ? "" : " off") },
+          el("span", { class: "usb-name" }, p.label || p.name),
+          el("span", { class: "usb-fs" }, p.fs),
+          el("span", { class: "muted" }, `${p.dev} · ${fmt.bytes(p.size)}`),
+          el("span", { class: p.mounted ? "usb-mp mono" : "muted" }, p.mounted
+            ? `${p.mountpoint}${p.ro ? " (읽기 전용)" : ""}` : (p.reason || "마운트 안 됨")),
+          el("span", { class: "grow" }), ...btns));
+      }
+    }
+    if (!rows.length) rows.push(el("div", { class: "muted" }, "연결된 USB 저장장치가 없습니다. 꽂은 뒤 몇 초 기다리세요."));
+    list.replaceChildren(...rows);
+    note.textContent = `마운트 위치: ${d.base}/<볼륨 이름> · 읽기/쓰기, 파일 소유자 무관(umask 000)` +
+      (d.root ? "" : " · 서버가 root 가 아니어서 udisksctl 로 마운트 (위치는 udisks 가 정함)") +
+      (d.can_mount ? "" : " · 마운트 불가: root 권한 또는 udisksctl 필요") +
+      (d.truncated ? ` · USB 디스크가 ${d.limit}개를 넘어 일부만 표시` : "");
+  };
+  const refresh = async (force) => {
+    if (busy) return;
+    try { draw(await api("GET", `/api/v1/usb${force ? "?force=true" : ""}`)); }
+    catch (e) { list.replaceChildren(el("div", { class: "err" }, e.message)); }
+  };
+  const m = modal("💾 USB 저장장치", el("div", {}, list, note), [{ label: "닫기" }]);
+  const modalClose = () => m.close();
+  // stop polling once the dialog is gone (closed by button, backdrop or 열기)
+  timer = setInterval(() => { if (!m.bg.isConnected) clearInterval(timer); else refresh(false); }, 2000);
+  refresh(true);
+}
+
 async function fxCopy(paths, dest) {
   const names = paths.map(p => p.split("/").pop());
   const size = FX.panes[0] && FX.panes[0].data ? FX.panes[0].data.entries
