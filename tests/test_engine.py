@@ -66,7 +66,7 @@ def test_record_segments_transfer_and_isolation(engine):
     assert wait_for(lambda: st(1)["state"] == "STOPPED" and st(2)["state"] == "STOPPED")
 
     files = sorted(os.listdir(rec))
-    assert len(files) >= 2 and all(f.startswith("T1_A_") and f.endswith(".mxf") for f in files)
+    assert len(files) >= 2 and all(f.startswith("T1_[1]_A_") and f.endswith(".mxf") for f in files)
     assert wait_for(lambda: sorted(os.listdir(nas)) == files, 15)
     xs = st(1)["transfer_status"]
     assert wait_for(lambda: all(j["state"] == "done" for j in st(1)["transfer_status"]["jobs"]), 15), xs

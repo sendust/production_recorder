@@ -49,6 +49,11 @@ class Channel(threading.Thread):
         self.want = {k: st[k] for k in ("record", "monitor", "test", "transfer", "tag")}
         self.owner = "restored" if st["record"] else ""
         self.session_tag = st["session_tag"] if st["record"] else ""  # per-recording tag
+        # take number of the next (or the running) recording; +1 when a recording is stopped.
+        # take_hold: RESET TAKE came during a recording -> its stop must not count, so the
+        # next recording really is take 1
+        self.take = max(1, int(st.get("take") or 1))
+        self.take_hold = bool(st.get("take_hold"))
         self.cfg: dict = ctx.config.channel(ch_id) or {}
 
         self.state, self.reason = "STOPPED", ""
@@ -153,6 +158,13 @@ class Channel(threading.Thread):
             self.cfg = self.ctx.config.channel(self.id) or self.cfg
         elif cmd == "opened":
             self._file_opened(kw["path"], kw.get("gen"))
+        elif cmd == "take_reset":
+            recording = self.want["record"]
+            self.log.info("[%s] take number reset to 1 (was %d)%s", self.name_, self.take,
+                          " - applies from the next recording" if recording else "")
+            self.take, self.take_hold = 1, recording
+            self.ctx.state.set(self.id, take=self.take, take_hold=self.take_hold)
+            self.ctx.poke()
         elif cmd == "wd_reset":
             if self.wd_restarts:
                 self.log.info("[%s] watchdog warning acknowledged (%d restart(s))",
@@ -201,6 +213,10 @@ class Channel(threading.Thread):
             self.log.info("[%s] STOP requested (%s)", self.name_, kw.get("source", "manual"))
             self.owner = ""
             self.session_tag = ""
+            if self.take_hold:
+                self.take_hold = False
+            elif self.ctx.config.section("recording").get("take_enabled", True):
+                self.take += 1
         if self.want["monitor"] != before["monitor"]:
             self.log.info("[%s] input monitor %s", self.name_, "ON" if self.want["monitor"] else "OFF")
         if self.want["test"] != before["test"] and self.mode == "record":
@@ -210,7 +226,8 @@ class Channel(threading.Thread):
             # switched on during a recording: the part already recorded is copied at a capped rate
             self.xfer_limited = True
             self._transfer_open(self.current_file)
-        self.ctx.state.set(self.id, session_tag=self.session_tag, **self.want)
+        self.ctx.state.set(self.id, session_tag=self.session_tag, take=self.take, take_hold=self.take_hold,
+                           **self.want)
 
     @property
     def name_(self) -> str:
@@ -316,7 +333,8 @@ class Channel(threading.Thread):
                                        # name the file after the first frame (NTP start time),
                                        # not after the ffmpeg launch 1-2 s earlier; segmented
                                        # names are strftime'd by ffmpeg at file open (= start)
-                                       now=tc_time)
+                                       now=tc_time,
+                                       take=self.take if rec_cfg.get("take_enabled", True) else None)
                 out = os.path.join(cfg["rec_path"], f"{base}.{profile.ext}")
                 if not segmented:
                     n = 1
@@ -701,7 +719,9 @@ class Channel(threading.Thread):
             "state": self.state, "reason": self.reason, "mode": self.mode,
             "record": self.want["record"], "monitor": self.want["monitor"], "test": self.want["test"],
             "transfer": self.want["transfer"], "tag": self.want["tag"], "owner": self.owner,
-            "session_tag": self.session_tag,
+            "session_tag": self.session_tag, "take_hold": self.take_hold,
+            # take number shown on the cards; None = take numbering is off
+            "take": self.take if self.ctx.config.section("recording").get("take_enabled", True) else None,
             "transfer_allowed": xfer_ok, "pending": self.pending_note,
             "transfer_limited": self.xfer_limited,
             "rec_started": self.rec_started, "current_file": self.current_file,

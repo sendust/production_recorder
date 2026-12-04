@@ -126,7 +126,8 @@ function tile(h, c) {
       el("span", { class: "codec" }, c.codec_label || c.codec),
       ...tileToggles(h, c)),
     el("div", { style: "font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap",
-      title: c.tag || "" }, "태그: ", el("b", {}, c.tag || "-"),
+      title: c.tag || "" }, c.take ? el("span", { class: "take" + (c.take_hold ? " hold" : ""), title: "take 번호" }, `[${c.take}]`) : null,
+      "태그: ", el("b", {}, c.tag || "-"),
       rec && c.session_tag && c.session_tag !== c.tag ? el("span", { class: "muted" }, ` (녹화: ${c.session_tag})`) : null),
     t.target,
     c.reason ? el("div", { style: "font-size:11px;color:var(--warn)" }, c.reason) : null].filter(Boolean));
@@ -366,6 +367,10 @@ function setTheme(t) {
   document.getElementById("selAll").onclick = () => { HOSTS.forEach(h => h.channels.forEach(c => SEL.add(key(h.id, c.id)))); saveSel(); render(); };
   document.getElementById("selNone").onclick = () => { SEL.clear(); saveSel(); render(); };
   for (const b of document.querySelectorAll("[data-act]")) b.onclick = () => send(b.dataset.act, null);
+  document.getElementById("takeReset").onclick = async () => {
+    const sc = scopeTargets();
+    if (await send("take_reset", null, sc.list)) toast(`take 번호 → 1: ${sc.label} (녹화 중인 채널은 다음 녹화부터)`);
+  };
   document.getElementById("pickTarget").onclick = pickTargetPath;
   document.getElementById("applyTag").onclick = async () => {
     const tag = document.getElementById("tagInput").value.trim();

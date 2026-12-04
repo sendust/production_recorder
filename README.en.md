@@ -123,6 +123,10 @@ Service: `deploy/svcr2.service` (install instructions in the file header). It is
   Special characters are made file-name safe: letters, digits, space and `- _ . ( )` are kept, anything else becomes `_` (max 80 chars).
   The "태그 일괄 적용 (#1 → 전체)" button at the top applies the content of channel #1's tag input (even if not yet applied) to all channels (empty clears all tags). Enter during Korean IME composition applies the composed value.
   A long file name scrolls horizontally in the card.
+- **Take number** (Settings → Recording/File name → "Take 번호", on by default): `[N]` follows the tag in the file name — `TAG_[3]_channel_date_time` (`[3]_channel_…` without a tag, or wherever `{take}` is in the rule).
+  It goes up by one each time a channel is stopped (segment changes and watchdog restarts keep it) and is shown as `TAKE [N]` before the card's tag input.
+  **RESET TAKE** (recording page: left of ⚙ 설정 = all channels; Gang: left of TEST ON = selected channels, or all) starts again from 1.
+  A reset during a recording leaves the current file alone; the next recording is `[1]`. The number is kept in `state.json` across server restarts. API action: `take_reset`
 - **TEST**: uses a test signal instead of DeckLink (colour bars + 1 kHz, 1080i59.94 TFF, 8ch).
 - **Transfer (전송)**: copies to target_path while recording. TS / MOV / MP4 codecs (MPEG-2 TS, ProRes MOV, XDCAM EX MP4) can be transferred only with the `copy` method (bmx is MXF only).
   - While recording, transfer can only be **turned on**, not off (HTTP/OSC/Gang are refused with 409). Stop recording first.
@@ -248,7 +252,7 @@ If free space on rec_path drops below `min_free_gb`, recording stops and the cha
 | ProRes 422 HQ/422/LT | MXF | prores_ks | PCM 24-bit ×8 mono | copy, bmx |
 | MPEG-2 TS 25M | TS (muxrate 30M) | MPEG-2 4:2:0 25 Mbps CBR | **AC3 4ch ×2 streams = 8ch** | copy |
 
-File-name rule (Settings → Recording/File name): `{prefix}{tag}{name}_{date}_{time}` (tokens: `{prefix} {tag} {name} {id} {host} {codec} {date} {time}`).
+File-name rule (Settings → Recording/File name): `{prefix}{tag}{name}_{date}_{time}` (tokens: `{prefix} {tag} {name} {id} {host} {codec} {date} {time} {take}`).
 With segmented recording, `{date}/{time}` take the new time for each segment.
 
 Per-channel options (Settings → Channel):

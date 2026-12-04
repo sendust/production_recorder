@@ -32,6 +32,7 @@ Standard protocols that could be added later:
 | `transfer_on` / `transfer_off` / `transfer_toggle` | transfer to target path (TS / MOV / MP4 codecs only with the binary copy (`copy`) method; `bmx` is MXF only) |
 | `set_target_path` | `value` = new absolute target path (applies from the next segment) |
 | `set_tag` | `value` = default file-name tag. Made file-name safe: letters, digits, space and `- _ . ( )` are kept, anything else becomes `_` (max 80 chars). The result's `value` holds the stored tag |
+| `take_reset` | take number back to 1 (during a recording the current file keeps its number; the next recording is 1). It goes up by one on every stop |
 | `wd_reset` | clear the watchdog restart warning (restart count to 0, card flashing stops) |
 
 Every control command is logged on the server with the sender's IP. Refused commands are logged with the reason.

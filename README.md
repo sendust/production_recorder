@@ -118,6 +118,10 @@ MediaMTX API 를 쓸 수 없으면 `GET /api/v1/mediamtx/yaml` 결과(모든 채
   `synchronized`: 모든 채널이 동시에 (svcr2026 의 `delayedsync: false` 와 같음). Gang·OSC·HTTP 일괄 명령에도 똑같이 적용됩니다.
 - **파일명 태그**: 카드의 입력칸에 쓰고 Enter(또는 "태그 적용"). 파일명 규칙의 `{tag}` 자리에 들어가며 다음 녹화부터 적용됩니다. 예약 녹화는 예약 제목이 우선합니다.
   상단의 "태그 일괄 적용 (#1 → 전체)" 버튼은 #1 채널 카드의 태그 입력칸 내용(적용 전이라도 입력된 값)을 모든 채널에 적용합니다(비어 있으면 모든 채널 태그 삭제). 한글 입력 중 Enter 도 조합이 끝난 값으로 적용됩니다.
+- **Take 번호** (설정 → 녹화/파일명 → "Take 번호", 기본 켜짐): 파일명의 태그 뒤에 `[N]` 이 붙습니다 — `태그_[3]_채널_날짜_시각` (태그가 없으면 `[3]_채널_…`, 규칙에 `{take}` 를 넣으면 그 자리).
+  채널마다 STOP 할 때마다 1 씩 늘고(세그먼트 전환·워치독 재시작은 그대로), 카드의 태그 칸 앞에 `TAKE [N]` 으로 표시됩니다.
+  **RESET TAKE** 버튼(녹화 화면: ⚙ 설정 왼쪽 = 모든 채널, Gang: TEST ON 왼쪽 = 선택한 채널 또는 전체)으로 1 부터 다시 시작합니다.
+  녹화 중에 RESET 하면 지금 파일은 그대로 두고 다음 녹화가 `[1]` 입니다. 번호는 `state.json` 에 저장되어 서버를 재시작해도 이어집니다. API 동작: `take_reset`
 - **TEST**: DeckLink 대신 테스트 신호를 씁니다(컬러바 + 1 kHz, 1080i59.94 TFF, 8ch).
 - **전송**: 녹화하면서 target_path 로 복사합니다. TS / MOV / MP4 코덱(MPEG-2 TS, ProRes MOV, XDCAM EX MP4)은 전송 방식이 `copy`(binary copy)일 때만 전송할 수 있습니다(bmx 는 MXF 전용).
   - 녹화 중에는 전송을 **켤 수만** 있고 끌 수는 없습니다(HTTP/OSC/Gang 도 409 로 거부). 녹화를 멈춘 뒤 끄세요.
@@ -240,7 +244,7 @@ rec_path 여유 공간이 `min_free_gb` 아래로 떨어지면 녹화를 정지�
 | ProRes 422 HQ/422/LT | MXF | prores_ks | PCM 24bit ×8 mono | copy, bmx |
 | MPEG-2 TS 25M | TS (muxrate 30M) | MPEG-2 4:2:0 25 Mbps CBR | **AC3 4ch ×2 스트림 = 8ch** | copy |
 
-파일명 규칙(설정 → 녹화/파일명): `{prefix}{tag}{name}_{date}_{time}` (토큰: `{prefix} {tag} {name} {id} {host} {codec} {date} {time}`).
+파일명 규칙(설정 → 녹화/파일명): `{prefix}{tag}{name}_{date}_{time}` (토큰: `{prefix} {tag} {name} {id} {host} {codec} {date} {time} {take}`).
 세그먼트 녹화를 켜면 `{date}/{time}` 은 세그먼트마다 새 시각으로 바뀝니다.
 
 채널별 선택 옵션(설정 → 채널):

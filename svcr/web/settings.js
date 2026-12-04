@@ -83,7 +83,9 @@ function exampleName(ch) {
   const codec = META.codecs.find(c => c.id === ch.codec);
   const v = { prefix: ch.prefix ? ch.prefix + "_" : "", tag: "", name: ch.name, id: ch.id, host: CFG.server.name,
     codec: ch.codec, date: `${now.getFullYear()}${p2(now.getMonth() + 1)}${p2(now.getDate())}`,
-    time: `${p2(now.getHours())}${p2(now.getMinutes())}${p2(now.getSeconds())}` };
+    time: `${p2(now.getHours())}${p2(now.getMinutes())}${p2(now.getSeconds())}`,
+    take: CFG.recording.take_enabled !== false ? "[1]" : "" };
+  if (v.take && !t.includes("{take}")) v.tag = v.take + "_";
   let out = t;
   for (const [k, val] of Object.entries(v)) out = out.split(`{${k}}`).join(val);
   return `${out}.${codec ? codec.ext : "?"}`;
@@ -229,6 +231,11 @@ function renderGlobal() {
   const tmplHelp = `토큰: ${META.filename_tokens.join(" ")} — {date}/{time} 은 세그먼트마다 갱신`;
   document.getElementById("fRecording").replaceChildren(
     field("파일명 규칙", bind(r, "filename_template", "text", { onchange: renderChannels }), tmplHelp),
+    field("Take 번호", el("label", { class: "chk" }, bind(r, "take_enabled", "bool", { onchange: renderChannels }), "파일명에 take 번호 [N] 넣기"),
+      "켜면 파일명의 태그 뒤에 take 번호가 붙습니다: 태그_[3]_채널_날짜_시각 (태그가 없으면 [3]_채널_…).\n" +
+      "파일명 규칙에 {take} 토큰을 넣으면 그 자리에 [N] 이 들어갑니다.\n\n" +
+      "채널마다 STOP 할 때마다 1 씩 늘어나고 (세그먼트 전환·자동 재시작은 그대로), 녹화 화면 상단 / Gang 의 RESET TAKE 버튼으로 1 부터 다시 시작합니다. " +
+      "녹화 중에 RESET 하면 지금 녹화는 그대로 두고 다음 녹화가 [1] 입니다. 서버를 재시작해도 번호는 유지됩니다."),
     field("최소 여유 공간 (GB)", bind(r, "min_free_gb", "number"), "이하로 떨어지면 녹화 자동 정지 / 전송 시작 안 함"),
     field("녹화 중 전송 시작 속도 제한 (Mbps)", bind(r, "transfer_limit_mbps", "number", { step: "10" }),
       "녹화가 이미 진행 중일 때 '전송'을 켜면, 그때까지 녹화된 부분을 따라잡느라 디스크를 최대 속도로 읽게 되어 " +
@@ -275,7 +282,7 @@ function renderGlobal() {
       "파일 크기나 수정 시각이 바뀐 뒤 이 시간 동안은 '기록 중' 으로 봅니다 (2 ~ 120, 기본 10).\n\n" +
       "다른 호스트가 공유 폴더(samba)로 bmxtranswrap 전송하는 파일은 약 2초 간격으로 몰아서 써지므로, 이 값이 짧으면 " +
       "'⇣ 수신중' 표시가 켜졌다 꺼졌다 합니다. 기록 중인 파일은 재생 시 open end 로 따라가고, 이동/삭제/이름 변경이 막힙니다.\n" +
-      "전송이 끝난 뒤 이 시간이 지나야 표시가 사라집니다. 이 호스트가 녹화하는 파일 (● 녹화중) 은 이 값과 관계없이 녹화가 끝날 때까지 표시.""),
+      "전송이 끝난 뒤 이 시간이 지나야 표시가 사라집니다. 이 호스트가 녹화하는 파일 (● 녹화중) 은 이 값과 관계없이 녹화가 끝날 때까지 표시."),
     field("USB 마운트 위치", bind(CFG.files, "usb_mount_base", "text", { placeholder: "/media/svcr" }),
       "Media browser 아래 창의 '💾 USB' 로 마운트한 USB 저장장치가 <이 폴더>/<볼륨 이름> 에 연결됩니다 (기본 /media/svcr).\n\n" +
       "FAT32 / exFAT / NTFS / HFS+ 를 읽기/쓰기로 마운트하고, 마운트된 볼륨은 아래 창 목록에 💾 로 나타납니다. " +

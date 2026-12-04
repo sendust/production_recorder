@@ -642,3 +642,14 @@ def test_usb_discovery_mount_unmount(tmp_path):
     assert um.parse_mountinfo("1 2 3:4 / /a\\040b rw - vfat /dev/sdc1 rw\n")[0]["mountpoint"] == "/a b"
     assert [t for t, _ in um.mount_options("hfsplus", 0, 0)] == ["hfsplus"]
     assert "utf8=1" in um.mount_options("vfat", 0, 0)[0][1]
+
+
+def test_take_number_in_filename():
+    ch = {"id": 3, "name": "DST", "prefix": ""}
+    now = datetime(2026, 12, 4, 10, 0, 0)
+    t = "{prefix}{tag}{name}_{date}_{time}"
+    assert render_basename(t, ch, "NEWS", "h", "x", False, now, take=3) == "NEWS_[3]_DST_20261204_100000"
+    assert render_basename(t, ch, "", "h", "x", False, now, take=1) == "[1]_DST_20261204_100000"
+    assert render_basename(t, ch, "NEWS", "h", "x", False, now) == "NEWS_DST_20261204_100000"
+    assert render_basename("{name}_{take}_{tag}{time}", ch, "A", "h", "x", False, now, take=12) == "DST_[12]_A_100000"
+    assert render_basename("{name}{take}", ch, "", "h", "x", False, now) == "DST"

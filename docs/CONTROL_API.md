@@ -32,6 +32,7 @@
 | `transfer_on` / `transfer_off` / `transfer_toggle` | target path 전송 (TS / MOV / MP4 코덱은 전송 방식이 binary copy(`copy`)일 때만 허용, `bmx` 는 MXF 전용) |
 | `set_target_path` | `value` = 새 target 절대 경로 (다음 세그먼트부터 적용) |
 | `set_tag` | `value` = 기본 파일명 태그 |
+| `take_reset` | take 번호를 1 로 (녹화 중이면 지금 파일은 그대로, 다음 녹화부터 1). STOP 할 때마다 1 씩 증가 |
 | `wd_reset` | 워치독 재시작 경고 해제 (누적 재시작 횟수 0, 카드 깜빡임 멈춤) |
 
 제어 명령은 모두 서버 로그에 보낸 쪽 IP 와 함께 남습니다. 거부된 명령도 사유와 함께 남습니다.

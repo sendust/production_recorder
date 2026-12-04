@@ -55,6 +55,9 @@ DEFAULTS: Dict[str, Any] = {
         # reached the start time: no signal, card not locked, clock jump); svcr passes
         # -wait_for_ntp_timeout = (start time - now) + this
         "ntp_timeout_sec": 3.0,
+        # take numbering: file names get "_[N]" after the tag (or at {take}); N goes up by one
+        # each time a recording is stopped and is reset to 1 with RESET TAKE (action take_reset)
+        "take_enabled": True,
     },
     "watchdog": {
         "progress_timeout_sec": 8,
@@ -200,6 +203,7 @@ def normalize(raw: dict) -> dict:
 
     r = cfg["recording"]
     r["ntp_start"] = bool(r.get("ntp_start"))
+    r["take_enabled"] = bool(r.get("take_enabled", True))
     try:
         r["ntp_lead_sec"] = float(r.get("ntp_lead_sec"))
         if not 0.5 <= r["ntp_lead_sec"] <= 10:
@@ -343,7 +347,7 @@ class StateStore:
     """Per-channel runtime intent persisted across restarts."""
 
     FIELDS = {"record": False, "monitor": False, "test": False, "transfer": False, "tag": "",
-              "session_tag": ""}
+              "session_tag": "", "take": 1, "take_hold": False}
 
     def __init__(self, path: str):
         self.path = path

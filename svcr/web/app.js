@@ -91,7 +91,7 @@ class Card {
         el("div", { class: "mwrap" }, this.meters)),
       el("div", { class: "info" }, this.fileEl,
         el("div", { class: "trow" }, el("span", { class: "tlbl" }, "TARGET"), this.targetEl), this.statsEl, this.xferEl),
-      el("div", { class: "tagrow" }, this.tagInput, this.tagBtn, this.tagNote),
+      el("div", { class: "tagrow" }, this.takeEl = el("span", { class: "take" }), this.tagInput, this.tagBtn, this.tagNote),
       this.reasonEl,
       el("div", { class: "ctrl" }, this.recBtn, this.stopBtn, this.monChk.label, this.testChk.label,
         this.xferChk.label, el("span", { class: "grow" }),
@@ -235,6 +235,15 @@ class Card {
     // never overwrite what the operator is typing
     if (document.activeElement !== this.tagInput && !this.tagInput.classList.contains("dirty")) this.tagInput.value = s.tag || "";
     if (document.activeElement !== this.tagInput) this.markTagDirty();
+    // take number: the running recording's take, or the next one; hidden when numbering is off
+    this.takeEl.style.display = s.take ? "" : "none";
+    if (s.take) {
+      this.takeEl.textContent = `TAKE [${s.take}]`;
+      this.takeEl.classList.toggle("hold", !!s.take_hold);
+      this.takeEl.title = s.take_hold ? `RESET TAKE: 다음 녹화가 take [1] 입니다 (지금 녹화 중인 파일은 이전 번호)`
+        : s.record ? `지금 녹화의 take 번호 [${s.take}] — STOP 하면 다음 녹화는 [${s.take + 1}]`
+        : `다음 녹화의 take 번호 — 파일명: 태그_[${s.take}]_… · STOP 할 때마다 1 씩 증가 · 상단 RESET TAKE 로 1 부터 다시`;
+    }
     const diff = s.record && s.session_tag && s.session_tag !== s.tag;
     this.tagTip.textContent = "변경은 다음 녹화부터" + (diff ? `\n현재 녹화: '${s.session_tag}'` : "") +
       "\n\n사용 가능: 한글·영문·숫자·공백 - _ . ( )\n그 밖의 특수문자는 '_' 로 바뀝니다";
@@ -603,6 +612,11 @@ async function boot() {
     } catch (e) { toast(e.message, true); }
   };
   document.getElementById("tagAllBtn").onclick = applyTagAll;
+  document.getElementById("takeReset").onclick = async () => {
+    try { await api("POST", "/api/v1/batch", { channels: "all", action: "take_reset" });
+      toast("모든 채널 take 번호 → 1 (녹화 중인 채널은 다음 녹화부터)"); }
+    catch (e) { toast(e.message, true); }
+  };
 
   const pills = document.getElementById("pills");
   subscribe(["channels", "sysinfo", "log", "schedules", "filecopy"], {

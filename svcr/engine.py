@@ -46,7 +46,8 @@ TOGGLES = {"rec_toggle": "record", "monitor_toggle": "monitor", "test_toggle": "
            "transfer_toggle": "transfer"}
 CONFIG_ACTIONS = ("set_target_path",)
 # acknowledge the watchdog warning of a channel (restart counter back to 0, card stops blinking)
-ALL_ACTIONS = sorted(list(ACTIONS) + list(TOGGLES) + list(CONFIG_ACTIONS) + ["set_tag", "wd_reset"])
+# take_reset: take number back to 1 (from the next recording when one is running)
+ALL_ACTIONS = sorted(list(ACTIONS) + list(TOGGLES) + list(CONFIG_ACTIONS) + ["set_tag", "wd_reset", "take_reset"])
 # actions spread over time in "delayed" batch mode (REC ALL / STOP ALL / 입력확인 ALL)
 STAGGERED = ("rec_start", "rec_stop", "rec_toggle", "monitor_on", "monitor_off", "monitor_toggle")
 
@@ -387,7 +388,7 @@ class Engine:
         chans = [{k: s.get(k) for k in ("id", "name", "state", "reason", "record", "monitor", "test",
                                          "transfer", "transfer_allowed", "codec", "codec_label",
                                          "target_path", "rec_started", "rec_elapsed", "current_file",
-                                         "tag", "session_tag", "owner", "pid", "preview")}
+                                         "tag", "session_tag", "take", "take_hold", "owner", "pid", "preview")}
                  for s in self.channels_snapshot()]
         sysi = self.sysinfo.summary()
         return {"host": {"name": self.host_name, "version": VERSION, "build": BUILD,
@@ -445,8 +446,8 @@ class Engine:
             kw = {"tag": safe_tag(value)}
         elif action == "set_target_path":
             return self.set_target_path([ch_id], value, log_it=False)
-        elif action == "wd_reset":
-            ch.submit("wd_reset")
+        elif action in ("wd_reset", "take_reset"):
+            ch.submit(action)
             self.poke()
             return {"id": ch_id, "ok": True, "action": action}
         else:

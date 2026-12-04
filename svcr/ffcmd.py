@@ -55,9 +55,11 @@ def safe_tag(text) -> str:
 
 
 def render_basename(template: str, ch: dict, tag: str, host: str, codec: str,
-                    segmented: bool, now: Optional[datetime] = None) -> str:
-    """Expand the filename template. Tokens: {prefix} {tag} {name} {id} {host} {codec} {date} {time}.
+                    segmented: bool, now: Optional[datetime] = None, take: Optional[int] = None) -> str:
+    """Expand the filename template. Tokens: {prefix} {tag} {name} {id} {host} {codec} {date} {time} {take}.
     {prefix}/{tag} expand to "value_" when set, otherwise to nothing.
+    take (take numbering on): "[N]". Without a {take} token in the template it follows the tag:
+    "NEWS_[3]_" ("[3]_" without a tag). take=None: numbering off, {take} expands to nothing.
     For segmented recordings {date}/{time} become strftime codes evaluated by ffmpeg per segment."""
     now = now or datetime.now()
 
@@ -74,7 +76,10 @@ def render_basename(template: str, ch: dict, tag: str, host: str, codec: str,
         "codec": lit(codec),
         "date": "%Y%m%d" if segmented else now.strftime("%Y%m%d"),
         "time": "%H%M%S" if segmented else now.strftime("%H%M%S"),
+        "take": f"[{int(take)}]" if take else "",
     }
+    if take and "{take}" not in template:
+        values["tag"] += values["take"] + "_"
     out = template
     for k, v in values.items():
         out = out.replace("{" + k + "}", v)

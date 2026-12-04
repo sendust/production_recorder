@@ -44,7 +44,7 @@ label.chk.lockon input:disabled { opacity: 1; accent-color: var(--ok); }
 .pill.warn { color: var(--warn); border-color: #6a4c14; }
 .pill.off { color: var(--muted); }
 
-header.top { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 12px;
+header.top { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 8px;
   padding: 8px 14px; background: var(--hdr-bg); border-bottom: 1px solid var(--line); flex-wrap: wrap;
   backdrop-filter: blur(4px); }
 header.top h1 { margin: 0; font-size: 17px; letter-spacing: .5px; }
@@ -517,3 +517,13 @@ button.usbbtn { font-weight: 700; }
 /* main page: host name badge (top left) */
 header.top h1.hostbadge { margin: 0; font-size: 22px; padding: 4px 14px 4px 10px; }
 header.top h1.hostbadge .hb-ic { font-size: 18px; }
+/* take numbering: RESET TAKE (main header, gang batch bar) and the take badge */
+button.takereset { font-weight: 800; font-size: 10px; line-height: 1.05; letter-spacing: .4px; padding: 2px 7px;
+  border: 2px solid #d29922; color: #f2cc60; background: color-mix(in srgb, #d29922 16%, var(--panel2)); }
+button.takereset:hover { background: color-mix(in srgb, #d29922 32%, var(--panel2)); }
+.take { flex: 0 0 auto; font: 700 12px var(--mono); padding: 2px 6px; border-radius: 4px; white-space: nowrap;
+  border: 1px solid #d29922; color: #f2cc60; margin-right: 4px; }
+.take.hold { border-style: dashed; opacity: .75; }
+/* RESET TAKE stays next to the page links when the header wraps */
+.navgrp { display: inline-flex; align-items: center; gap: 8px; }
+header.top .navgrp nav { padding-left: 8px; }
