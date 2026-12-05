@@ -116,19 +116,25 @@ function tile(h, c) {
   // persistent marquee: rebuilt tile bodies re-use it, so the scroll is not restarted
   if (!t.target) t.target = marquee("gtarget");
   mqSet(t.target, `→ ${c.target_path || "-"}`, `target: ${c.target_path || "미지정"}`);
+  // tag: long names scroll (marquee) instead of being cut off
+  if (!t.tag) t.tag = marquee("gtag");
+  const sessDiff = rec && c.session_tag && c.session_tag !== c.tag;
+  mqSet(t.tag, `태그: ${c.tag || "-"}${sessDiff ? ` (녹화: ${c.session_tag})` : ""}`,
+    `태그: ${c.tag || "없음"}${sessDiff ? `\n현재 녹화: ${c.session_tag} (변경은 다음 녹화부터)` : ""}`);
   t.node.className = `tile ${c.state}${SEL.has(k) ? " sel" : ""}`;
   t.body.replaceChildren(...[
     el("div", { class: "nm" }, el("input", { type: "checkbox", checked: SEL.has(k) || null }), c.name,
-      el("span", { class: "muted mono" }, `#${c.id}`), el("span", { class: "grow" }),
+      el("span", { class: "muted mono" }, `#${c.id}`),
+      c.take ? el("span", { class: "take" + (c.take_hold ? " hold" : ""),
+        title: c.take_hold ? "take 번호: RESET 됨 — 다음 녹화가 [1]" : rec ? `지금 녹화의 take 번호 [${c.take}]` : `다음 녹화의 take 번호 [${c.take}]` },
+        `TAKE [${c.take}]`) : null,
+      el("span", { class: "grow" }),
       el("span", { class: `state ${c.state}` }, { RECORDING: "REC", MONITOR: "MON", STOPPED: "STOP" }[c.state] || c.state)),
     el("div", { class: "tc mono" + (rec ? " on" : "") }, rec ? fmt.dur(c.rec_elapsed) : "--:--:--"),
     el("div", { class: "bdg" },
       el("span", { class: "codec" }, c.codec_label || c.codec),
       ...tileToggles(h, c)),
-    el("div", { style: "font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap",
-      title: c.tag || "" }, c.take ? el("span", { class: "take" + (c.take_hold ? " hold" : ""), title: "take 번호" }, `[${c.take}]`) : null,
-      "태그: ", el("b", {}, c.tag || "-"),
-      rec && c.session_tag && c.session_tag !== c.tag ? el("span", { class: "muted" }, ` (녹화: ${c.session_tag})`) : null),
+    t.tag,
     t.target,
     c.reason ? el("div", { style: "font-size:11px;color:var(--warn)" }, c.reason) : null].filter(Boolean));
   // live view below the status (same width, only taller); appended once, never moved

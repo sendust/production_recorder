@@ -449,6 +449,8 @@ button.rdd9btn:not(:disabled) { border-color: #e0a13a; color: #ffd98a; }
 .card .info .mq.target.off { color: var(--muted); }
 .card .info .mq.target.none { color: var(--warn); }
 .tile .mq.gtarget { font: 11px var(--mono); color: var(--muted); }
+.tile .mq.gtag { font-size: 11px; font-weight: 600; }
+.tile .nm .take { font-size: 11px; padding: 0 5px; margin: 0; }
 
 /* recording channel (main card + gang tile): red border with a light running clockwise around it.
    The border is a conic gradient behind a transparent border; --rec-ang turns it. */
