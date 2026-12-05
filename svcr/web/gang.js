@@ -243,7 +243,37 @@ function render() {
     place(root, hn.sec, hi);
   });
   for (const [k, t] of TILES) if (!t.seen) { t.node.remove(); TILES.delete(k); }
+  renderMonAll();
   if (LIVE_ON) liveSweep();
+}
+
+// 입력확인 ALL: one checkbox for the selected channels (or every channel when nothing is
+// selected). checked = all on, unchecked = all off, indeterminate = mixed; each tile still has
+// its own 입력확인 switch. The clicked value is held until the hosts report it (or 4 s).
+let MON_ALL_PENDING = null;
+function monScope() {
+  const sc = scopeTargets();
+  const chans = sc.list.map(t => {
+    const h = HOSTS.find(x => x.id === t.host);
+    return h && h.online ? h.channels.find(c => c.id === t.channel) : null;
+  }).filter(Boolean);
+  return { ...sc, chans };
+}
+function renderMonAll() {
+  const box = document.getElementById("monAll");
+  if (!box) return;
+  const { label, chans } = monScope();
+  const onN = chans.filter(c => c.monitor).length;
+  const p = MON_ALL_PENDING;
+  if (p && (Date.now() - p.t > 4000 || onN === (p.want ? chans.length : 0))) MON_ALL_PENDING = null;
+  if (MON_ALL_PENDING) { box.checked = p.want; box.indeterminate = false; }
+  else {
+    box.checked = chans.length > 0 && onN === chans.length;
+    box.indeterminate = onN > 0 && onN < chans.length;
+  }
+  box.parentElement.classList.toggle("on", box.checked);
+  box.parentElement.title = `대상: ${label} (입력확인 켜짐 ${onN}/${chans.length})\n` +
+    "체크: 대상 채널 모두 켜기 · 해제: 모두 끄기 · 채널마다 다르면 '−' 표시\n각 채널 타일의 입력확인 버튼으로 따로 켜고 끌 수 있습니다";
 }
 
 function setLive(on) {
@@ -367,6 +397,15 @@ function setTheme(t) {
   document.getElementById("selAll").onclick = () => { HOSTS.forEach(h => h.channels.forEach(c => SEL.add(key(h.id, c.id)))); saveSel(); render(); };
   document.getElementById("selNone").onclick = () => { SEL.clear(); saveSel(); render(); };
   for (const b of document.querySelectorAll("[data-act]")) b.onclick = () => send(b.dataset.act, null);
+  document.getElementById("monAll").onchange = async e => {
+    const want = e.target.checked, sc = monScope();
+    if (!sc.list.length) { e.target.checked = !want; return toast("등록된 채널이 없습니다", true); }
+    MON_ALL_PENDING = { want, t: Date.now() };
+    // tiles show the wanted state at once, like their own switches
+    for (const t of sc.list) PENDING.set(`${key(t.host, t.channel)}|monitor`, { want, t: Date.now() });
+    render();
+    if (await send(want ? "monitor_on" : "monitor_off", null, sc.list)) toast(`입력확인 ${want ? "ON" : "OFF"} → ${sc.label}`);
+  };
   document.getElementById("takeReset").onclick = async () => {
     const sc = scopeTargets();
     if (await send("take_reset", null, sc.list)) toast(`take 번호 → 1: ${sc.label} (녹화 중인 채널은 다음 녹화부터)`);
