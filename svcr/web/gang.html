@@ -32,14 +32,11 @@
       <button class="rec" data-act="rec_start">● 녹화 시작</button>
       <button data-act="rec_stop">■ 정지</button>
       <span class="sep"></span>
-      <label class="chk allchk" id="monAllLbl"><input type="checkbox" id="monAll"> 입력확인 ALL</label>
-      <span class="sep"></span>
-      <button data-act="transfer_on">전송 ON</button>
-      <button data-act="transfer_off">전송 OFF</button>
+      <label class="chk allchk"><input type="checkbox" id="monAll"> 입력확인 ALL</label>
+      <label class="chk allchk"><input type="checkbox" id="xferAll"> 전송 ALL</label>
       <span class="sep"></span>
       <button id="takeReset" class="takereset" title="선택한 채널(없으면 모든 호스트의 전체 채널)의 take 번호를 1 로 (녹화 중이면 다음 녹화부터)">RESET<br>TAKE</button>
-      <button data-act="test_on">TEST ON</button>
-      <button data-act="test_off">TEST OFF</button>
+      <label class="chk allchk"><input type="checkbox" id="testAll"> TEST ALL</label>
     </div>
     <div class="bd toolbar" style="border-top:1px solid var(--line)">
       <button id="pickTarget">📁 target path 일괄 변경…</button>
