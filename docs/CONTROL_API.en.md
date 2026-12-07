@@ -143,7 +143,7 @@ Verified with mpv: a file that held 1.5 s when opened plays along with the recor
 
 > **Argument type:** send the start/stop value as an **integer (`i`)**. A string `"1"` is taken as the file tag and
 > counts as no value, so the message becomes a **toggle** (it stops a running recording, and the file name gets a `1_` prefix).
-> In Companion use *Send message with integer*, not *Send message*.
+> In Companion use *Send integer*, not *Send string*.
 
 Status (feedback) messages:
 
@@ -159,11 +159,35 @@ Status (feedback) messages:
 
 ## 5. Stream Deck (Bitfocus Companion)
 
-**OSC (recommended, button colours stay in sync)**
-1. Connections → add *Generic: OSC* → Target IP = recording server, Target port = 9000, Listen port = e.g. 12321
-2. Button press action: *Send message with integer* → path `/svcr/ch/1/rec`, value `1` (`0` for a stop button)
-3. Feedback: set up a trigger that sends `/svcr/subscribe` (int 12321) every 30 s → button feedback turns red when
-   `/svcr/ch/1/state` is `REC`
+**OSC (recommended; button colour and recording time too)** — based on the *Generic: OSC* module
+
+1. **Connection** (Connections → add *Generic: OSC*)
+
+   | field | value |
+   |---|---|
+   | Target Hostname or IP | recording server |
+   | Target Port | `9000` |
+   | Protocol | UDP |
+   | **Listen for Feedback** | on |
+   | **Source Port** | e.g. `12321` (the port it listens on and sends from) |
+
+2. **Subscribe trigger**: events *Time interval 30 s* + *Startup* → action *Send message without arguments*,
+   path `/svcr/subscribe`. Without an argument svcr replies to the sending port (= Source Port). Right after
+   subscribing you get the current state of every channel once, then only changes (`/svcr/ch/<id>/time` every second
+   while recording). A subscription ends after 10 minutes, so keep re-sending it.
+3. **Record button**: action *Send integer* → path `/svcr/ch/1/rec`, value `1` (`0` for a stop button).
+   *Send string* with `"1"` becomes a toggle (see [section 4](#4-osc-udp-default-port-9000)).
+4. **Button colour**: feedback *Listen for OSC messages (String)* → path `/svcr/ch/1/state`, value `REC`, `=` → red
+   background (`WAIT` / `ERR` can be coloured the same way).
+5. **Recording time (timecode) on the button**: in the button's **Local variables** add the feedback *OSC message value*
+   → path `/svcr/ch/1/time`, Argument Index `0`, name e.g. `tc` → button text `CH1\n$(local:tc)`.
+   Shows `00:12:34` while recording, `--:--:--` otherwise. The channel name (`/svcr/ch/1/name`) works the same way.
+
+- Button local variables are a Companion 4.x feature. In 3.x, `$(osc:latest_received_args)` holds only the **last
+  message received**, so the messages get mixed up and it cannot be used for the timecode.
+- With several hosts, add one connection per host with different Source Ports (`12321`, `12322`, …) and pick that
+  host's connection in each button's feedback / local variable.
+- For a button that starts several hosts on the same frame see [7.1](#71-starting-recording-on-several-hosts-at-once-gang-start).
 
 **HTTP (simple)**
 - Connections → *Generic: HTTP* → button action *GET* → `http://rec1:8100/api/v1/ctl/1/rec_toggle`

@@ -138,7 +138,7 @@ mpv 로 확인: 열 때 1.5초 분량이던 파일이 녹화를 따라 끝까지
 
 > **인자 타입 주의:** 시작/정지 값은 **정수(`i`)** 로 보내야 합니다. 문자열 `"1"` 은 파일 태그로 해석되고 값이 없는
 > 것으로 처리되어 **토글** 이 됩니다 (녹화 중에 보내면 정지되고, 파일명 앞에 `1_` 이 붙음).
-> Companion 에서는 *Send message* 가 아니라 *Send message with integer* 를 쓰세요.
+> Companion 에서는 *Send string* 이 아니라 *Send integer* 를 쓰세요.
 
 상태(feedback) 메시지:
 
@@ -154,11 +154,35 @@ mpv 로 확인: 열 때 1.5초 분량이던 파일이 녹화를 따라 끝까지
 
 ## 5. Stream Deck (Bitfocus Companion)
 
-**OSC (권장, 버튼 색까지 동기화)**
-1. Connections → *Generic: OSC* 추가 → Target IP = 녹화 서버, Target port = 9000, Listen port = 예: 12321
-2. 버튼 Press action: *Send message with integer* → path `/svcr/ch/1/rec`, value `1`  (정지 버튼은 `0`)
-3. 피드백: 트리거(Triggers)로 30초마다 `/svcr/subscribe` (int 12321) 를 보내도록 설정 → 버튼 feedback 은
-   `/svcr/ch/1/state` 값이 `REC` 이면 빨간색
+**OSC (권장, 버튼 색과 녹화 시간까지 표시)** — *Generic: OSC* 모듈 기준
+
+1. **Connection** (Connections → *Generic: OSC* 추가)
+
+   | 항목 | 값 |
+   |---|---|
+   | Target Hostname or IP | 녹화 서버 |
+   | Target Port | `9000` |
+   | Protocol | UDP |
+   | **Listen for Feedback** | 켜기 |
+   | **Source Port** | 예: `12321` (받는 포트이자 보내는 포트) |
+
+2. **구독 Trigger**: 이벤트 *Time interval 30초* + *Startup* → action *Send message without arguments*,
+   path `/svcr/subscribe`. 인자가 없으면 svcr 가 보낸 포트(= Source Port)로 상태를 보냅니다. 구독 직후 모든 채널의
+   현재 상태를 한 번 받고, 이후에는 바뀐 값만 받습니다 (녹화 중 `/svcr/ch/<id>/time` 은 매초). 구독은 10분 뒤 끝나므로
+   주기적으로 다시 보내야 합니다.
+3. **녹화 버튼**: action *Send integer* → path `/svcr/ch/1/rec`, value `1` (정지 버튼은 `0`).
+   *Send string* 으로 `"1"` 을 보내면 토글이 됩니다 ([4장](#4-osc-udp-기본-포트-9000) 참고).
+4. **버튼 색**: feedback *Listen for OSC messages (String)* → path `/svcr/ch/1/state`, value `REC`, `=` → 빨간 배경.
+   (`WAIT` / `ERR` 도 같은 방식으로 색을 줄 수 있음)
+5. **녹화 시간(타임코드) 표시**: 버튼의 **Local variables** 에 feedback *OSC message value* 추가 →
+   path `/svcr/ch/1/time`, Argument Index `0`, 이름 예: `tc` → 버튼 Text `CH1\n$(local:tc)`.
+   녹화 중에는 `00:12:34`, 아니면 `--:--:--`. 채널 이름은 `/svcr/ch/1/name` 으로 같은 방법으로 표시할 수 있습니다.
+
+- 버튼 Local variables 는 Companion 4.x 기능입니다. 3.x 의 `$(osc:latest_received_args)` 는 **마지막으로 받은 메시지
+  하나** 의 값이라 여러 메시지가 섞여 타임코드 표시에 쓸 수 없습니다.
+- 호스트가 여러 대면 호스트마다 Connection 을 만들고 Source Port 를 다르게 줍니다 (`12321`, `12322` …). 각 버튼의
+  feedback / local variable 은 해당 호스트의 Connection 것을 고릅니다.
+- 여러 호스트를 같은 프레임에서 시작하는 버튼은 [7.1](#71-여러-호스트-동시-녹화-시작-gang-start) 참고.
 
 **HTTP (간단)**
 - Connections → *Generic: HTTP* → 버튼 action *GET* → `http://rec1:8100/api/v1/ctl/1/rec_toggle`
