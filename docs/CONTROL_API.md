@@ -79,6 +79,7 @@ GET /api/v1/tally?format=json -> {"1":"REC","2":"MON","3":"STOP"}
 | GET | `/api/v1/channels` | | 채널 전체 상세 상태 |
 | GET | `/api/v1/channels/{id}` | | 채널 하나 |
 | POST | `/api/v1/channels/{id}/{action}` | `{"value": ...}` (선택) | 채널 하나 제어 |
+| POST | `/api/v1/gang/command` | `{"action": "...", "value": ..., "targets": [{"host": "<gang 에 등록한 URL>", "channel": 1}, ...]}` | 여러 호스트의 채널 제어 (gang 서버를 거침). rec_start/rec_toggle 이면 모든 호스트에 같은 `start_at` 을 보냄 → [7.1](#71-여러-호스트-동시-녹화-시작-gang-start) |
 | POST | `/api/v1/batch` | `{"channels": [1,2] \| "all", "action": "...", "value": ..., "start_at": 1764390003.0}` | 여러 채널 제어. `start_at`(선택, epoch 초): NTP 동기 시작 시각 — rec_start/rec_toggle 에서, 이 호스트의 NTP 시작이 켜져 있을 때 모든 채널이 이 시각의 프레임부터 녹화 (Gang 이 사용) |
 | GET | `/api/v1/channels/{id}/ffmpeg-log` | | ffmpeg 명령 + 마지막 로그 |
 | GET | `/api/v1/events?topics=channels,sysinfo,log,schedules,gang,filecopy` | | SSE 스트림 |
@@ -134,6 +135,10 @@ mpv 로 확인: 열 때 1.5초 분량이던 파일이 녹화를 따라 끝까지
 | `/svcr/all/stop` | | 전체 정지 |
 | `/svcr/status` | | 보낸 쪽 IP:포트로 전체 상태 응답 |
 | `/svcr/subscribe` | `i <port>` (선택, 기본: 보낸 포트) | 10분 동안 상태 변화 push (계속 받으려면 주기적으로 다시 보냄) |
+
+> **인자 타입 주의:** 시작/정지 값은 **정수(`i`)** 로 보내야 합니다. 문자열 `"1"` 은 파일 태그로 해석되고 값이 없는
+> 것으로 처리되어 **토글** 이 됩니다 (녹화 중에 보내면 정지되고, 파일명 앞에 `1_` 이 붙음).
+> Companion 에서는 *Send message* 가 아니라 *Send message with integer* 를 쓰세요.
 
 상태(feedback) 메시지:
 
@@ -210,3 +215,48 @@ for h in rec1 rec2; do
        -d '{"channels":[1,2],"action":"set_target_path","value":"/mnt/nas/2026-11-26"}'
 done
 ```
+
+### 7.1 여러 호스트 동시 녹화 시작 (gang start)
+
+여러 호스트의 채널을 **같은 프레임** 에서 시작하려면 gang 서버(Gang 페이지에 호스트를 등록한 서버)의
+`POST /api/v1/gang/command` 를 부릅니다. gang 서버가 NTP 시작 시각을 **하나** 정해 모든 호스트의
+`/api/v1/batch` 에 `start_at` 으로 함께 보내므로, 각 호스트가 따로 시각을 계산할 때 생길 수 있는 1초
+(`ntp_align_sec`) 어긋남이 없습니다.
+
+- 조건: 모든 호스트에서 *설정 → 녹화 → NTP 동기 녹화 시작* 이 켜져 있고, 시계가 NTP 로 맞춰져 있어야 합니다
+  (꺼져 있으면 `start_at` 없이 즉시 시작).
+- `host` 는 Gang 페이지에 등록한 URL 과 **글자까지 같아야** 합니다 (`GET /api/v1/gang` 의 `config.hosts[].id`).
+  등록되지 않은 host 는 조용히 무시됩니다.
+- 채널을 추가/삭제하면 targets 목록도 고쳐야 합니다.
+
+```bash
+# rec1 이 gang 서버. rec1 의 1~5번, rec2 의 1~2번 채널을 같은 프레임에서 시작
+curl -s -XPOST http://rec1:8100/api/v1/gang/command -H 'Content-Type: application/json' -d '{
+  "action": "rec_start",
+  "targets": [
+    {"host": "http://rec1:8100", "channel": 1}, {"host": "http://rec1:8100", "channel": 2},
+    {"host": "http://rec1:8100", "channel": 3}, {"host": "http://rec1:8100", "channel": 4},
+    {"host": "http://rec1:8100", "channel": 5},
+    {"host": "http://rec2:8100", "channel": 1}, {"host": "http://rec2:8100", "channel": 2}]}'
+# 정지: 같은 요청에서 "action": "rec_stop"
+```
+
+응답은 호스트마다 `{"host", "ok", "result": {"results": [...]}}` 입니다. 확인은 로그로 합니다.
+
+```
+gang 서버:   svcr.gang: gang rec_start -> {...} (client ...) NTP start 11:45:14.000
+각 호스트:   svcr.ch1: [이름] NTP start: recording begins on the frame at 11:45:14.000 (in 2.83s)
+```
+
+**Bitfocus Companion 버튼으로 등록**
+
+1. Connections → *Generic: HTTP Requests* 추가 → Base URL = `http://rec1:8100` (gang 서버)
+2. REC 버튼 Press action: *POST* → URL `/api/v1/gang/command`, Header `Content-Type: application/json`,
+   Body = 위 JSON (`"action": "rec_start"`)
+3. STOP 버튼: 같은 POST, Body 의 action 만 `"rec_stop"`
+4. 버튼 색(tally): 호스트마다 *Generic: OSC* 연결을 만들고 `/svcr/subscribe` 를 30초마다 보내 `/svcr/ch/<id>/state`
+   피드백을 받습니다 ([5장](#5-stream-deck-bitfocus-companion)).
+
+**대안 — 호스트마다 OSC:** 한 버튼에 호스트별 *Generic: OSC* action 을 넣고 각각 `/svcr/all/rec` (integer `1`)
+을 보내도 됩니다. 이때는 각 호스트가 시작 시각을 따로 정하므로, 두 패킷이 정각(`ntp_align_sec`) 경계를 사이에 두고
+도착하면 호스트끼리 1초 어긋날 수 있습니다. 프레임 단위로 맞춰야 하면 위의 gang command 를 쓰세요.

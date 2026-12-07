@@ -80,6 +80,7 @@ values: REC | MON | STOP | WAIT (starting/stopping/retrying) | ERR
 | GET | `/api/v1/channels` | | detailed status of all channels |
 | GET | `/api/v1/channels/{id}` | | one channel |
 | POST | `/api/v1/channels/{id}/{action}` | `{"value": ...}` (optional) | control one channel |
+| POST | `/api/v1/gang/command` | `{"action": "...", "value": ..., "targets": [{"host": "<URL registered in gang>", "channel": 1}, ...]}` | control channels on several hosts (through the gang server). For rec_start/rec_toggle every host gets the same `start_at` → [7.1](#71-starting-recording-on-several-hosts-at-once-gang-start) |
 | POST | `/api/v1/batch` | `{"channels": [1,2] \| "all", "action": "...", "value": ..., "start_at": 1764390003.0}` | control several channels. `start_at` (optional, epoch seconds): NTP-synchronised start time — for rec_start/rec_toggle, when NTP start is enabled on this host, every channel records from the frame at this time (used by Gang) |
 | GET | `/api/v1/channels/{id}/ffmpeg-log` | | ffmpeg command + recent log |
 | GET | `/api/v1/events?topics=channels,sysinfo,log,schedules,gang,filecopy` | | SSE stream |
@@ -139,6 +140,10 @@ Verified with mpv: a file that held 1.5 s when opened plays along with the recor
 | `/svcr/all/stop` | | stop all |
 | `/svcr/status` | | full status replied to the sender's IP:port |
 | `/svcr/subscribe` | `i <port>` (optional, default: sending port) | push state changes for 10 minutes (re-send periodically to keep receiving) |
+
+> **Argument type:** send the start/stop value as an **integer (`i`)**. A string `"1"` is taken as the file tag and
+> counts as no value, so the message becomes a **toggle** (it stops a running recording, and the file name gets a `1_` prefix).
+> In Companion use *Send message with integer*, not *Send message*.
 
 Status (feedback) messages:
 
@@ -215,3 +220,48 @@ for h in rec1 rec2; do
        -d '{"channels":[1,2],"action":"set_target_path","value":"/mnt/nas/2026-11-26"}'
 done
 ```
+
+### 7.1 Starting recording on several hosts at once (gang start)
+
+To start channels on several hosts **on the same frame**, call `POST /api/v1/gang/command` on the gang server
+(the server whose Gang page has the hosts registered). The gang server picks **one** NTP start time and sends it
+as `start_at` with the `/api/v1/batch` call to every host, so the hosts cannot end up one `ntp_align_sec` (1 s)
+apart, which can happen when each host computes the time on its own.
+
+- Requirements: *Settings → 녹화 (Recording) → NTP 동기 녹화 시작 (NTP synchronised start)* is on on every host and the clocks are NTP-synced
+  (when it is off, recording starts immediately without `start_at`).
+- `host` must match the URL registered on the Gang page **exactly** (`config.hosts[].id` in `GET /api/v1/gang`).
+  Unknown hosts are silently ignored.
+- When channels are added or removed, update the targets list.
+
+```bash
+# rec1 is the gang server. Start channels 1-5 on rec1 and 1-2 on rec2 on the same frame
+curl -s -XPOST http://rec1:8100/api/v1/gang/command -H 'Content-Type: application/json' -d '{
+  "action": "rec_start",
+  "targets": [
+    {"host": "http://rec1:8100", "channel": 1}, {"host": "http://rec1:8100", "channel": 2},
+    {"host": "http://rec1:8100", "channel": 3}, {"host": "http://rec1:8100", "channel": 4},
+    {"host": "http://rec1:8100", "channel": 5},
+    {"host": "http://rec2:8100", "channel": 1}, {"host": "http://rec2:8100", "channel": 2}]}'
+# stop: the same request with "action": "rec_stop"
+```
+
+The response has one `{"host", "ok", "result": {"results": [...]}}` per host. Check the logs:
+
+```
+gang server: svcr.gang: gang rec_start -> {...} (client ...) NTP start 11:45:14.000
+each host:   svcr.ch1: [name] NTP start: recording begins on the frame at 11:45:14.000 (in 2.83s)
+```
+
+**As a Bitfocus Companion button**
+
+1. Connections → add *Generic: HTTP Requests* → Base URL = `http://rec1:8100` (the gang server)
+2. REC button press action: *POST* → URL `/api/v1/gang/command`, header `Content-Type: application/json`,
+   body = the JSON above (`"action": "rec_start"`)
+3. STOP button: the same POST with `"action": "rec_stop"` in the body
+4. Button colour (tally): add one *Generic: OSC* connection per host, send `/svcr/subscribe` every 30 s and use the
+   `/svcr/ch/<id>/state` feedback ([section 5](#5-stream-deck-bitfocus-companion)).
+
+**Alternative — OSC per host:** one button can carry one *Generic: OSC* action per host, each sending `/svcr/all/rec`
+(integer `1`). Each host then picks its own start time, so if the two packets land on either side of an
+`ntp_align_sec` boundary the hosts start 1 s apart. Use the gang command above when the start must be frame-accurate.
