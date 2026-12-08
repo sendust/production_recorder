@@ -9,7 +9,7 @@
 | **기본 제어/상태 (모든 장치)** | **HTTP REST + JSON** (OpenAPI 3) | 어디서나 쓰는 표준. `/openapi.json` 으로 스키마가 자동 생성되어 문서·클라이언트 코드 생성 가능. Stream Deck(Companion *Generic HTTP*), ESP32 `HTTPClient`, curl, 다른 서버 모두 그대로 사용 |
 | **버튼/택트 스위치 (저지연, 피드백)** | **OSC 1.0 over UDP** | 방송/공연 업계 사실상 표준 제어 프로토콜. Bitfocus Companion, QLab, TouchOSC 기본 지원, ESP32 용 라이브러리(CNMAT OSC) 존재. 연결 없이 패킷 하나로 동작 → MCU 에 가볍고 빠름. 구독하면 상태(tally) 를 push 받음 |
 | **웹 UI / 대시보드 실시간 상태** | **Server-Sent Events** (`/api/v1/events`) | HTTP 그대로, 브라우저 기본 지원, 자동 재연결 |
-| **Gang (호스트 간)** | HTTP REST (`/api/v1/status`, `/api/v1/batch`) | 같은 API 를 재사용 → 별도 프로토콜 불필요 |
+| **Gang (호스트 간)** | HTTP REST (`/api/v1/status`, `/api/v1/batch`), 외부에서는 gang 서버의 `/api/v1/gang/command` 또는 OSC `/svcr/gang/...` | 같은 API 를 재사용 → 별도 프로토콜 불필요. 채널 선택은 gang 서버에 저장되어 모든 화면·OSC 가 공유 ([7.2](#72-공유-선택과-osc-gang-제어)) |
 
 나중에 확장할 수 있는 표준 프로토콜:
 - **Ember+** (Lawo, 방송 장비 제어 표준), **NMOS IS-05/IS-07** (IP 방송 연결/이벤트·tally): 방송국 통합 제어 시스템(VSM, Cerebrum 등)과 연동할 때
@@ -37,7 +37,8 @@
 
 제어 명령은 모두 서버 로그에 보낸 쪽 IP 와 함께 남습니다. 거부된 명령도 사유와 함께 남습니다.
 예: `ch1 rec_start (http, client 10.0.0.21)`, `ch1 transfer_off refused (http, client 10.0.0.21): …`.
-OSC 는 `osc:<ip>`, gang 은 원격 서버 로그에 `gang:<host>/<브라우저 IP>` 로 남습니다.
+OSC 는 `osc:<ip>`, gang 은 원격 서버 로그에 `gang:<host>/<브라우저 IP>` (OSC gang 명령은 `gang:<host>/osc:<ip>`) 로 남습니다.
+gang 서버 로그에는 `gang rec_start -> {...} (client ...)` 와 선택 변경 `gang selection add ... by <ip> -> N selected` 가 남습니다.
 
 `transfer_off`(와 전송을 끄는 `transfer_toggle`)은 그 채널이 녹화 중이면 409 로 거부됩니다. 녹화 중 `transfer_on` 은 허용되고, 이미 녹화된 부분은 `recording.transfer_limit_mbps` 로 속도를 제한해 복사합니다.
 
@@ -84,7 +85,7 @@ GET /api/v1/tally?format=json -> {"1":"REC","2":"MON","3":"STOP"}
 | POST | `/api/v1/gang/command` | `{"action": "...", "value": ..., "targets": [{"host": "<gang 에 등록한 URL>", "channel": 1}, ...]}` | 여러 호스트의 채널 제어 (gang 서버를 거침). rec_start/rec_toggle 이면 모든 호스트에 같은 `start_at` 을 보냄 → [7.1](#71-여러-호스트-동시-녹화-시작-gang-start) |
 | POST | `/api/v1/batch` | `{"channels": [1,2] \| "all", "action": "...", "value": ..., "start_at": 1764390003.0}` | 여러 채널 제어. `start_at`(선택, epoch 초): NTP 동기 시작 시각 — rec_start/rec_toggle 에서, 이 호스트의 NTP 시작이 켜져 있을 때 모든 채널이 이 시각의 프레임부터 녹화 (Gang 이 사용) |
 | GET | `/api/v1/channels/{id}/ffmpeg-log` | | ffmpeg 명령 + 마지막 로그 |
-| GET | `/api/v1/events?topics=channels,sysinfo,log,schedules,gang,filecopy` | | SSE 스트림 |
+| GET | `/api/v1/events?topics=channels,sysinfo,log,schedules,gang,gang_sel,filecopy` | | SSE 스트림 |
 | GET / PUT | `/api/v1/config` | config 전체 | 설정 읽기/저장 (검증 실패 시 400) |
 | GET | `/api/v1/devices/decklink` | | DeckLink 입력 목록 |
 | GET/POST/PUT/DELETE | `/api/v1/schedules[/{id}]` | | 예약 녹화 |

@@ -125,7 +125,7 @@ Service: `deploy/svcr2.service` (install instructions in the file header). It is
   A long file name scrolls horizontally in the card.
 - **Take number** (Settings → Recording/File name → "Take 번호", on by default): `[N]` follows the tag in the file name — `TAG_[3]_channel_date_time` (`[3]_channel_…` without a tag, or wherever `{take}` is in the rule).
   It goes up by one each time a channel is stopped (segment changes and watchdog restarts keep it) and is shown as `TAKE [N]` before the card's tag input.
-  **RESET TAKE** (recording page: left of ⚙ 설정 = all channels; Gang: left of TEST ON = selected channels, or all) starts again from 1.
+  **RESET TAKE** (recording page: left of ⚙ 설정 = all channels; Gang: left of TEST ALL = selected channels, or all) starts again from 1.
   A reset during a recording leaves the current file alone; the next recording is `[1]`. The number is kept in `state.json` across server restarts. API action: `take_reset`
 - **TEST**: uses a test signal instead of DeckLink (colour bars + 1 kHz, 1080i59.94 TFF, 8ch).
 - **Transfer (전송)**: copies to target_path while recording. TS / MOV / MP4 codecs (MPEG-2 TS, ProRes MOV, XDCAM EX MP4) can be transferred only with the `copy` method (bmx is MXF only).
@@ -208,7 +208,12 @@ Gang page:
   Video and audio come directly from the MediaMTX on each channel's host (WHEP, the host's `whep_port`). Only monitored/recording channels appear; each channel opens 5 WebRTC connections.
 - The 🎨 button cycles the theme: WHITE → DARK → PINK → BROWN → YELLOW (remembered in the browser).
 - Batch target path change: browse a folder on a reference host and apply it to the selected channels (or all channels of all hosts if none selected). Hosts lacking the folder are reported as warnings.
-- Batch tag: enter a tag → applied to the selected channels (or all). Tiles show the current tag.
+- Batch tag: enter a tag → applied to the selected channels (or all). Tiles show the current tag (long tags scroll).
+- **The channel selection is stored on the gang server and shared.** Every Gang page, OSC client and Companion uses the same selection; a change made elsewhere shows up at once with a notice.
+  The badge at the top shows the command target ("선택 N채널 — 명령 대상" / "선택 없음 — 전체"), and the selection is cleared after 30 minutes without a change
+  (Settings → control → Gang 선택 자동 해제, 0 = never). The `#1`, `#2` in each host header are the host numbers used in OSC `/svcr/gang/<n>/...`
+  ([CONTROL_API 7.2](docs/CONTROL_API.en.md#72-shared-selection-and-osc-gang-control))
+- 입력확인 (monitor) / 전송 (transfer) / TEST are one checkbox each (ALL). Mixed states show '−'; transfer is never turned off on a recording channel.
 - The server does not touch paths outside rec_path and favourites. System folders (/, /etc, /usr, /proc …) cannot be added as favourites.
 
 Settings page:

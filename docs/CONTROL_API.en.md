@@ -9,7 +9,7 @@
 | **Basic control/status (all devices)** | **HTTP REST + JSON** (OpenAPI 3) | The universal standard. The schema is generated automatically at `/openapi.json`, so docs and client code can be generated. Works as-is from Stream Deck (Companion *Generic HTTP*), ESP32 `HTTPClient`, curl and other servers |
 | **Buttons/tact switches (low latency, feedback)** | **OSC 1.0 over UDP** | The de-facto control protocol in broadcast/live events. Supported natively by Bitfocus Companion, QLab and TouchOSC; ESP32 library available (CNMAT OSC). Connectionless, one packet per action → light and fast on an MCU. Subscribers get state (tally) pushed |
 | **Web UI / dashboard live status** | **Server-Sent Events** (`/api/v1/events`) | Plain HTTP, native browser support, automatic reconnect |
-| **Gang (between hosts)** | HTTP REST (`/api/v1/status`, `/api/v1/batch`) | Reuses the same API → no separate protocol needed |
+| **Gang (between hosts)** | HTTP REST (`/api/v1/status`, `/api/v1/batch`); from outside: `/api/v1/gang/command` or OSC `/svcr/gang/...` on the gang server | Reuses the same API → no separate protocol needed. The channel selection is stored on the gang server and shared by every page and OSC ([7.2](#72-shared-selection-and-osc-gang-control)) |
 
 Standard protocols that could be added later:
 - **Ember+** (Lawo, broadcast equipment control standard), **NMOS IS-05/IS-07** (IP broadcast connection/events·tally): for integration with broadcast control systems (VSM, Cerebrum, etc.)
@@ -37,7 +37,8 @@ Standard protocols that could be added later:
 
 Every control command is logged on the server with the sender's IP. Refused commands are logged with the reason.
 E.g. `ch1 rec_start (http, client 10.0.0.21)`, `ch1 transfer_off refused (http, client 10.0.0.21): …`.
-OSC appears as `osc:<ip>`; gang appears in the remote server's log as `gang:<host>/<browser IP>`.
+OSC appears as `osc:<ip>`; gang appears in the remote server's log as `gang:<host>/<browser IP>` (OSC gang commands: `gang:<host>/osc:<ip>`).
+The gang server logs `gang rec_start -> {...} (client ...)` and selection changes as `gang selection add ... by <ip> -> N selected`.
 
 `transfer_off` (and a `transfer_toggle` that would turn transfer off) is refused with 409 while that channel is recording. `transfer_on` during recording is allowed; the already-recorded part is copied at the rate limited by `recording.transfer_limit_mbps`.
 
@@ -85,7 +86,7 @@ values: REC | MON | STOP | WAIT (starting/stopping/retrying) | ERR
 | POST | `/api/v1/gang/command` | `{"action": "...", "value": ..., "targets": [{"host": "<URL registered in gang>", "channel": 1}, ...]}` | control channels on several hosts (through the gang server). For rec_start/rec_toggle every host gets the same `start_at` → [7.1](#71-starting-recording-on-several-hosts-at-once-gang-start) |
 | POST | `/api/v1/batch` | `{"channels": [1,2] \| "all", "action": "...", "value": ..., "start_at": 1764390003.0}` | control several channels. `start_at` (optional, epoch seconds): NTP-synchronised start time — for rec_start/rec_toggle, when NTP start is enabled on this host, every channel records from the frame at this time (used by Gang) |
 | GET | `/api/v1/channels/{id}/ffmpeg-log` | | ffmpeg command + recent log |
-| GET | `/api/v1/events?topics=channels,sysinfo,log,schedules,gang,filecopy` | | SSE stream |
+| GET | `/api/v1/events?topics=channels,sysinfo,log,schedules,gang,gang_sel,filecopy` | | SSE stream |
 | GET / PUT | `/api/v1/config` | full config | read/save settings (400 on validation failure) |
 | GET | `/api/v1/devices/decklink` | | DeckLink input list |
 | GET/POST/PUT/DELETE | `/api/v1/schedules[/{id}]` | | scheduled recordings |
