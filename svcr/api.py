@@ -47,6 +47,12 @@ class GangCommand(BaseModel):
     action: str
     value: Any = None
 
+
+class GangSelect(BaseModel):
+    op: str                       # set | add | remove | toggle | clear
+    keys: List[str] = []          # "hostId|channelId"
+    cid: str = ""                 # browser tab id, echoed so a page can tell its own changes
+
 log = logging.getLogger("svcr.api")
 
 
@@ -480,6 +486,17 @@ def create_app(engine) -> FastAPI:
         _check_action(body.action)
         return {"results": engine.gang.command(body.targets, body.action, body.value,
                                                client=_client(request))}
+
+    @app.get("/api/v1/gang/selection", tags=["gang"])
+    def gang_selection():
+        return engine.gang.selection()
+
+    @app.post("/api/v1/gang/selection", tags=["gang"])
+    def gang_select(body: GangSelect, request: Request):
+        try:
+            return engine.gang.select(body.op, body.keys, client=_client(request), cid=body.cid)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
 
     @app.get("/api/v1/gang/browse", tags=["gang"])
     def gang_browse(host: str, path: str = "/", check_write: bool = False):

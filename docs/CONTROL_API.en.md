@@ -80,6 +80,8 @@ values: REC | MON | STOP | WAIT (starting/stopping/retrying) | ERR
 | GET | `/api/v1/channels` | | detailed status of all channels |
 | GET | `/api/v1/channels/{id}` | | one channel |
 | POST | `/api/v1/channels/{id}/{action}` | `{"value": ...}` (optional) | control one channel |
+| GET | `/api/v1/gang/selection` | | shared Gang selection `{"keys": ["<host>\|<ch>", ...], "by", "ts", "timeout_min", "expires_at"}` → [7.2](#72-shared-selection-and-osc-gang-control) |
+| POST | `/api/v1/gang/selection` | `{"op": "set\|add\|remove\|toggle\|clear", "keys": ["<host>\|<ch>"]}` | change the shared selection (pushed to every page via SSE `gang_sel`) |
 | POST | `/api/v1/gang/command` | `{"action": "...", "value": ..., "targets": [{"host": "<URL registered in gang>", "channel": 1}, ...]}` | control channels on several hosts (through the gang server). For rec_start/rec_toggle every host gets the same `start_at` → [7.1](#71-starting-recording-on-several-hosts-at-once-gang-start) |
 | POST | `/api/v1/batch` | `{"channels": [1,2] \| "all", "action": "...", "value": ..., "start_at": 1764390003.0}` | control several channels. `start_at` (optional, epoch seconds): NTP-synchronised start time — for rec_start/rec_toggle, when NTP start is enabled on this host, every channel records from the frame at this time (used by Gang) |
 | GET | `/api/v1/channels/{id}/ffmpeg-log` | | ffmpeg command + recent log |
@@ -156,6 +158,8 @@ Status (feedback) messages:
 /svcr/ch/<id>/time      s  HH:MM:SS (recording time)
 /svcr/ch/<id>/name      s  channel name
 ```
+
+The `/svcr/gang/...` addresses that control several hosts at once are in [7.2](#72-shared-selection-and-osc-gang-control).
 
 ## 5. Stream Deck (Bitfocus Companion)
 
@@ -289,3 +293,68 @@ each host:   svcr.ch1: [name] NTP start: recording begins on the frame at 11:45:
 **Alternative — OSC per host:** one button can carry one *Generic: OSC* action per host, each sending `/svcr/all/rec`
 (integer `1`). Each host then picks its own start time, so if the two packets land on either side of an
 `ntp_align_sec` boundary the hosts start 1 s apart. Use the gang command above when the start must be frame-accurate.
+
+### 7.2 Shared selection and OSC gang control
+
+**Shared selection.** The channel selection of the Gang page is stored **on the gang server**, not in the browser
+(`gang_sel.json`, kept across restarts). Every Gang page, OSC client and Companion sees and uses the same selection.
+
+- A change made elsewhere shows up at once with the notice "Gang 선택이 다른 곳에서 바뀌었습니다 (IP)".
+- Badge at the top: **"선택 N채널 — 명령 대상"** (N channels selected — command target) or "선택 없음 — 일괄 적용 대상: 전체 N채널" (nothing selected — batch target: all N channels).
+- **Auto clear:** the selection is cleared when it has not changed for *Settings → 제어 (control) → Gang 선택 자동 해제 (분)*
+  minutes (default 30, 0 = never), so a forgotten selection cannot silently narrow a command meant for "all".
+- Each click is stored as one add / remove, so two operators clicking at the same time do not overwrite each other.
+- The REC start / stop buttons act only on the selected channels. 입력확인 / 전송 / TEST ALL, RESET TAKE, tag and
+  target path apply to every channel when nothing is selected.
+
+**OSC gang addresses** — send them to the OSC port of the gang server (the server with the hosts registered). `<h>` is
+the **host number** on the Gang page (registration order, from 1; the `#1`, `#2` badge in each host header).
+
+| address | target |
+|---|---|
+| `/svcr/gang/<verb>` | every channel of every registered host |
+| `/svcr/gang/sel/<verb>` | the shared selection (**nothing happens** when nothing is selected) |
+| `/svcr/gang/<h>/<verb>` | every channel of host `<h>` |
+| `/svcr/gang/<h>/ch/<id>/<verb>` | channel `<id>` of host `<h>` |
+
+| verb | argument | action |
+|---|---|---|
+| `rec` | `i 1` start / `i 0` stop / none = toggle (one channel only), `s` = file tag | record. A start uses one NTP time for every host → same frame |
+| `stop` | | stop recording |
+| `monitor`, `test`, `transfer` | `i 1/0` (toggle only for one channel) | input monitor / TEST / transfer. `transfer 0` skips recording channels, `transfer 1` only channels that allow transfer |
+| `take_reset` | | take number → 1 |
+
+Changing the selection:
+
+| address | argument | action |
+|---|---|---|
+| `/svcr/gang/sel/clear` | | clear the selection |
+| `/svcr/gang/<h>/sel` | `i 1/0` or none (toggle) | select / deselect every channel of host `<h>` |
+| `/svcr/gang/<h>/ch/<id>/sel` | `i 1/0` or none (toggle) | select / deselect one channel |
+
+Feedback — a single `/svcr/subscribe` delivers these along with the per-host messages:
+
+```
+/svcr/gang/state              s  REC (all recording) | PART (some) | STOP (none)   — all channels of online hosts
+/svcr/gang/rec_count          i  channels recording
+/svcr/gang/ch_count           i  channels (online hosts)
+/svcr/gang/sel/count          i  selected channels
+/svcr/gang/sel/state          s  REC | PART | STOP   — selected channels
+/svcr/gang/<h>/online         i  0|1
+/svcr/gang/<h>/label          s  host name
+/svcr/gang/<h>/ch/<id>/state  s  REC|MON|STOP|WAIT|ERR, OFF when the host is offline
+/svcr/gang/<h>/ch/<id>/rec    i  0|1
+/svcr/gang/<h>/ch/<id>/time   s  HH:MM:SS (recording time)
+/svcr/gang/<h>/ch/<id>/name   s  channel name
+/svcr/gang/<h>/ch/<id>/sel    i  0|1 (selected)
+```
+
+**Companion examples** (one *Generic: OSC* connection to the gang server, set up as in [section 5](#5-stream-deck-bitfocus-companion)):
+
+- Record-all button: *Send integer* `/svcr/gang/rec` `1`, colour = *Listen for OSC messages (String)* `/svcr/gang/state` = `REC`
+- Arm button for a channel: *Send message without arguments* `/svcr/gang/2/ch/1/sel`, colour = *Listen for OSC messages (Integer)* `/svcr/gang/2/ch/1/sel` = `1`
+- Record-armed button: *Send integer* `/svcr/gang/sel/rec` `1`, text = local variable (*OSC message value* `/svcr/gang/sel/count`) as "REC N ch"
+- Channel recording time: local variable *OSC message value* `/svcr/gang/2/ch/1/time`
+
+OSC gang commands do not wait for the HTTP replies; the next packet is read at once. Failures (offline host, refused
+channel) are logged on the gang server as `OSC gang ...` warnings.

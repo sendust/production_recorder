@@ -79,6 +79,8 @@ GET /api/v1/tally?format=json -> {"1":"REC","2":"MON","3":"STOP"}
 | GET | `/api/v1/channels` | | 채널 전체 상세 상태 |
 | GET | `/api/v1/channels/{id}` | | 채널 하나 |
 | POST | `/api/v1/channels/{id}/{action}` | `{"value": ...}` (선택) | 채널 하나 제어 |
+| GET | `/api/v1/gang/selection` | | Gang 공유 선택 `{"keys": ["<host>\|<ch>", ...], "by", "ts", "timeout_min", "expires_at"}` → [7.2](#72-공유-선택과-osc-gang-제어) |
+| POST | `/api/v1/gang/selection` | `{"op": "set\|add\|remove\|toggle\|clear", "keys": ["<host>\|<ch>"]}` | 공유 선택 변경 (SSE `gang_sel` 로 모든 화면에 반영) |
 | POST | `/api/v1/gang/command` | `{"action": "...", "value": ..., "targets": [{"host": "<gang 에 등록한 URL>", "channel": 1}, ...]}` | 여러 호스트의 채널 제어 (gang 서버를 거침). rec_start/rec_toggle 이면 모든 호스트에 같은 `start_at` 을 보냄 → [7.1](#71-여러-호스트-동시-녹화-시작-gang-start) |
 | POST | `/api/v1/batch` | `{"channels": [1,2] \| "all", "action": "...", "value": ..., "start_at": 1764390003.0}` | 여러 채널 제어. `start_at`(선택, epoch 초): NTP 동기 시작 시각 — rec_start/rec_toggle 에서, 이 호스트의 NTP 시작이 켜져 있을 때 모든 채널이 이 시각의 프레임부터 녹화 (Gang 이 사용) |
 | GET | `/api/v1/channels/{id}/ffmpeg-log` | | ffmpeg 명령 + 마지막 로그 |
@@ -151,6 +153,8 @@ mpv 로 확인: 열 때 1.5초 분량이던 파일이 녹화를 따라 끝까지
 /svcr/ch/<id>/time      s  HH:MM:SS (녹화 시간)
 /svcr/ch/<id>/name      s  채널 이름
 ```
+
+여러 호스트를 한꺼번에 제어하는 `/svcr/gang/...` 주소는 [7.2](#72-공유-선택과-osc-gang-제어) 에 있습니다.
 
 ## 5. Stream Deck (Bitfocus Companion)
 
@@ -284,3 +288,68 @@ gang 서버:   svcr.gang: gang rec_start -> {...} (client ...) NTP start 11:45:1
 **대안 — 호스트마다 OSC:** 한 버튼에 호스트별 *Generic: OSC* action 을 넣고 각각 `/svcr/all/rec` (integer `1`)
 을 보내도 됩니다. 이때는 각 호스트가 시작 시각을 따로 정하므로, 두 패킷이 정각(`ntp_align_sec`) 경계를 사이에 두고
 도착하면 호스트끼리 1초 어긋날 수 있습니다. 프레임 단위로 맞춰야 하면 위의 gang command 를 쓰세요.
+
+### 7.2 공유 선택과 OSC gang 제어
+
+**공유 선택.** Gang 화면의 채널 선택은 브라우저가 아니라 **gang 서버에 저장** 됩니다 (`gang_sel.json`, 재시작 후에도 유지).
+모든 Gang 화면, OSC, Companion 이 같은 선택을 보고 씁니다.
+
+- 다른 곳에서 선택이 바뀌면 바로 반영되고 "Gang 선택이 다른 곳에서 바뀌었습니다 (IP)" 알림이 뜹니다.
+- 상단 배지: 선택이 있으면 **"선택 N채널 — 명령 대상"**, 없으면 "선택 없음 — 일괄 적용 대상: 전체 N채널".
+- **자동 해제:** *설정 → 제어 → Gang 선택 자동 해제 (분)* 동안 선택이 바뀌지 않으면 해제됩니다 (기본 30, 0 = 해제 안 함).
+  잊고 둔 선택 때문에 "전체" 로 생각한 명령이 일부 채널에만 가는 것을 막기 위함입니다.
+- 클릭 하나가 채널 하나의 add / remove 로 저장되므로, 두 사람이 동시에 눌러도 서로 덮어쓰지 않습니다.
+- 녹화 시작 / 정지 버튼은 선택한 채널에만 동작합니다. 입력확인 / 전송 / TEST ALL, RESET TAKE, 태그, target path 는
+  선택이 없으면 전체 채널에 적용됩니다.
+
+**OSC gang 주소** — gang 서버(호스트를 등록한 서버)의 OSC 포트로 보냅니다. `<h>` 는 Gang 화면의 **호스트 번호**
+(등록 순서, 1부터. 호스트 머리글의 `#1`, `#2` 배지).
+
+| 주소 | 대상 |
+|---|---|
+| `/svcr/gang/<verb>` | 등록된 모든 호스트의 전체 채널 |
+| `/svcr/gang/sel/<verb>` | 공유 선택 (선택이 없으면 **아무것도 하지 않음**) |
+| `/svcr/gang/<h>/<verb>` | 호스트 `<h>` 의 전체 채널 |
+| `/svcr/gang/<h>/ch/<id>/<verb>` | 호스트 `<h>` 의 채널 `<id>` |
+
+| verb | 인자 | 동작 |
+|---|---|---|
+| `rec` | `i 1` 시작 / `i 0` 정지 / 없음 = 토글 (채널 하나일 때만), `s` = 파일 태그 | 녹화. 시작은 모든 호스트가 같은 NTP 시각 → 같은 프레임 |
+| `stop` | | 녹화 정지 |
+| `monitor`, `test`, `transfer` | `i 1/0` (토글은 채널 하나일 때만) | 입력확인 / TEST / 전송. `transfer 0` 은 녹화 중인 채널을 건너뜀, `transfer 1` 은 전송 가능한 채널만 |
+| `take_reset` | | take 번호 → 1 |
+
+선택 바꾸기:
+
+| 주소 | 인자 | 동작 |
+|---|---|---|
+| `/svcr/gang/sel/clear` | | 선택 해제 |
+| `/svcr/gang/<h>/sel` | `i 1/0` 또는 없음(토글) | 호스트 `<h>` 의 전체 채널 선택 / 해제 |
+| `/svcr/gang/<h>/ch/<id>/sel` | `i 1/0` 또는 없음(토글) | 채널 하나 선택 / 해제 |
+
+상태(feedback) — `/svcr/subscribe` 한 번으로 기존 메시지와 함께 받습니다:
+
+```
+/svcr/gang/state              s  REC (모두 녹화) | PART (일부) | STOP (없음)   — 온라인 호스트의 전체 채널 기준
+/svcr/gang/rec_count          i  녹화 중인 채널 수
+/svcr/gang/ch_count           i  전체 채널 수 (온라인 호스트)
+/svcr/gang/sel/count          i  선택한 채널 수
+/svcr/gang/sel/state          s  REC | PART | STOP   — 선택한 채널 기준
+/svcr/gang/<h>/online         i  0|1
+/svcr/gang/<h>/label          s  호스트 이름
+/svcr/gang/<h>/ch/<id>/state  s  REC|MON|STOP|WAIT|ERR, 호스트 오프라인이면 OFF
+/svcr/gang/<h>/ch/<id>/rec    i  0|1
+/svcr/gang/<h>/ch/<id>/time   s  HH:MM:SS (녹화 시간)
+/svcr/gang/<h>/ch/<id>/name   s  채널 이름
+/svcr/gang/<h>/ch/<id>/sel    i  0|1 (선택 여부)
+```
+
+**Companion 예** (gang 서버에 *Generic: OSC* 연결 하나, [5장](#5-stream-deck-bitfocus-companion) 설정과 같음):
+
+- 전체 녹화 버튼: *Send integer* `/svcr/gang/rec` `1`, 색 = *Listen for OSC messages (String)* `/svcr/gang/state` = `REC`
+- 채널 지정(arm) 버튼: *Send message without arguments* `/svcr/gang/2/ch/1/sel`, 색 = *Listen for OSC messages (Integer)* `/svcr/gang/2/ch/1/sel` = `1`
+- 지정 채널 녹화 버튼: *Send integer* `/svcr/gang/sel/rec` `1`, 텍스트 = local variable (*OSC message value* `/svcr/gang/sel/count`) 로 "REC N채널"
+- 채널 녹화 시간: local variable *OSC message value* `/svcr/gang/2/ch/1/time`
+
+OSC gang 명령은 HTTP 응답을 기다리지 않고 바로 다음 패킷을 받습니다. 실패(오프라인 호스트, 거부된 채널)는 gang 서버 로그에
+`OSC gang ...` 경고로 남습니다.

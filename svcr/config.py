@@ -75,7 +75,9 @@ DEFAULTS: Dict[str, Any] = {
     # DeckLink init load; "synchronized" = all channels act at the same moment
     "control": {"batch_mode": "delayed", "batch_stagger_ms": 300, "osc_enabled": True, "osc_port": 9000},
     "sysinfo": {"interval_sec": 1.0, "history_sec": 600, "disk_interval_sec": 5},
-    "gang": {"hosts": []},
+    # sel_timeout_min: the shared Gang page selection is cleared after this many minutes without
+    #   a change (0 = never)
+    "gang": {"hosts": [], "sel_timeout_min": 30},
     # file explorer favourites (lower pane): [{"name": "NAS", "path": "/mnt/nas"}]
     # copy_limit_mbps: explorer copy speed cap (0 = unlimited)
     # growing_hold_sec: a file that grew / changed within this many seconds is "being written"
@@ -253,6 +255,13 @@ def normalize(raw: dict) -> dict:
             continue
         favs.append({"name": str(f.get("name") or os.path.basename(path) or path).strip(), "path": path})
     cfg["files"]["favorites"] = favs
+
+    try:
+        cfg["gang"]["sel_timeout_min"] = int(cfg["gang"].get("sel_timeout_min", 30))
+        if not 0 <= cfg["gang"]["sel_timeout_min"] <= 1440:
+            raise ValueError
+    except (TypeError, ValueError):
+        errors.append("gang.sel_timeout_min must be 0 (never) .. 1440 minutes")
 
     for idx, h in enumerate(cfg["gang"]["hosts"]):
         if not str(h.get("url", "")).startswith("http"):

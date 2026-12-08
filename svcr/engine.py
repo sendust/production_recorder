@@ -158,7 +158,7 @@ class Engine:
         self.timesync = TimeSync(self)
         self.sysinfo = SysMonitor(self)
         self.scheduler = Scheduler(self, os.path.join(base_dir, "schedule.json"))
-        self.gang = GangController(self)
+        self.gang = GangController(self, os.path.join(base_dir, "gang_sel.json"))
         self.osc = OscServer(self)
         from .files import FileManager
         self.files = FileManager(self)

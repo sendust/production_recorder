@@ -9,9 +9,23 @@ Address space (channel id = number shown on the card):
   /svcr/all/rec | /svcr/all/stop | /svcr/all/monitor [i]
   /svcr/status                  reply with state of every channel to the sender
   /svcr/subscribe        [i]    push state changes to sender ip:<port arg or source port> for 10 min
+Gang (on the server whose Gang page has the hosts; <h> = host number in the Gang list, 1-based):
+  /svcr/gang/<verb>                    every channel of every registered host
+  /svcr/gang/sel/<verb>                the shared Gang-page selection (nothing selected = nothing done)
+  /svcr/gang/<h>/<verb>                every channel of host <h>
+  /svcr/gang/<h>/ch/<id>/<verb>        one channel
+    verb: rec [i] (1 start, 0 stop; no argument = toggle, one channel only) | stop |
+          monitor | test | transfer [i] (1/0; toggle for one channel) | take_reset
+    A REC start uses one NTP start time for every host (same frame). transfer 0 skips recording channels.
+  /svcr/gang/sel/clear                 clear the selection
+  /svcr/gang/<h>/sel [i]               select (1) / deselect (0) / toggle every channel of host <h>
+  /svcr/gang/<h>/ch/<id>/sel [i]       select / deselect / toggle one channel
 Feedback messages:
   /svcr/ch/<id>/state s ("REC"|"MON"|"STOP"|"ERR"|"WAIT")   /svcr/ch/<id>/rec i   /svcr/ch/<id>/monitor i
   /svcr/ch/<id>/time  s ("HH:MM:SS" recording time)
+  gang: /svcr/gang/state s ("REC" all | "PART" some | "STOP" none)  /svcr/gang/rec_count i  /svcr/gang/ch_count i
+        /svcr/gang/sel/count i  /svcr/gang/sel/state s  /svcr/gang/<h>/online i  /svcr/gang/<h>/label s
+        /svcr/gang/<h>/ch/<id>/state s ("OFF" when the host is offline)  .../rec i  .../time s  .../name s  .../sel i
 """
 from __future__ import annotations
 
@@ -184,6 +198,8 @@ class OscServer:
             self._send_all(key, force=True)
             log.info("OSC feedback subscriber %s:%d", *key)
             return {"ok": True}
+        if len(parts) >= 3 and parts[1] == "gang":
+            return self._gang(parts[2:], flag, tag, addr)
         if len(parts) == 3 and parts[1] == "all":
             verb, ids = parts[2], "all"
         elif len(parts) == 4 and parts[1] == "ch":
@@ -204,6 +220,111 @@ class OscServer:
         res = eng.batch(ids, action, tag, source=src)
         return {"ok": True, "results": res}
 
+    # ------------------------------------------------------------- gang
+    gang_async = True     # gang commands wait for HTTP replies: run them off the receive thread
+
+    def _gang(self, rest: List[str], flag, tag, addr) -> dict:
+        from .gang import GANG_VERBS, sel_key
+        gang = self.engine.gang
+        client = f"osc:{addr[0]}" if addr else "osc"
+        if not self.engine.config.section("gang").get("hosts"):
+            return {"ok": False, "error": "no gang hosts registered on this server"}
+        scope, host_no, ch_id = "all", None, None
+        try:
+            if rest[0] == "sel":
+                scope, rest = "sel", rest[1:]
+            elif rest[0].isdigit():
+                host_no = int(rest[0])
+                if len(rest) >= 3 and rest[1] == "ch" and rest[2].isdigit():
+                    scope, ch_id, rest = "ch", int(rest[2]), rest[3:]
+                else:
+                    scope, rest = "host", rest[1:]
+        except (IndexError, ValueError):
+            return {"ok": False, "error": "bad gang address"}
+        if len(rest) != 1:
+            return {"ok": False, "error": "bad gang address"}
+        verb = rest[0]
+        # selection edits
+        if verb == "clear" and scope == "sel":
+            return {"ok": True, "selection": gang.select("clear", client=client)}
+        if verb == "sel" and scope in ("host", "ch"):
+            try:
+                pairs = gang.resolve(scope, host_no, ch_id)
+            except ValueError as e:
+                return {"ok": False, "error": str(e)}
+            keys = [sel_key(h["id"], c["id"]) for h, c in pairs]
+            if not keys:
+                return {"ok": False, "error": "host offline or no channel"}
+            if flag is None:   # toggle: a host toggles as a whole (all selected -> none, else all)
+                cur = set(gang.selection()["keys"])
+                op = "remove" if all(k in cur for k in keys) else "add"
+            else:
+                op = "add" if flag else "remove"
+            return {"ok": True, "selection": gang.select(op, keys, client=client)}
+        if verb not in GANG_VERBS:
+            return {"ok": False, "error": f"unknown gang verb {verb}"}
+        if verb == "stop":
+            action = "rec_stop"
+        elif verb == "take_reset":
+            action = "take_reset"
+        elif verb == "rec":
+            action = "rec_toggle" if flag is None else ("rec_start" if flag else "rec_stop")
+        else:
+            action = f"{verb}_toggle" if flag is None else f"{verb}_{'on' if flag else 'off'}"
+        if action.endswith("_toggle") and scope != "ch":
+            return {"ok": False, "error": "toggle needs one channel (/svcr/gang/<h>/ch/<id>/...) - send 1 or 0"}
+        value = tag if action in ("rec_start", "rec_toggle") else None
+
+        def run():
+            try:
+                r = gang.command_scope(scope, action, value, host_no, ch_id, client=client)
+            except ValueError as e:
+                r = {"ok": False, "error": str(e)}
+            if not r.get("ok"):
+                log.warning("OSC gang %s %s%s: %s", scope, action,
+                            f" host {host_no}" + (f" ch {ch_id}" if ch_id else "") if host_no else "",
+                            r.get("error") or "some channels failed")
+            return r
+
+        if self.gang_async:
+            threading.Thread(target=run, name="osc-gang", daemon=True).start()
+            return {"ok": True, "queued": action}
+        return run()
+
+    def _gang_messages(self, msgs: Dict[str, object]) -> None:
+        gang = getattr(self.engine, "gang", None)
+        if gang is None or not self.engine.config.section("gang").get("hosts"):
+            return
+        from .gang import sel_key
+        keys = set(gang.selection()["keys"])
+        total = rec = sel_n = sel_rec = 0
+        for i, h in enumerate(gang.state(), 1):
+            b = f"/svcr/gang/{i}"
+            msgs[f"{b}/online"] = 1 if h["online"] else 0
+            msgs[f"{b}/label"] = h.get("label") or ""
+            for c in h["channels"]:
+                cb = f"{b}/ch/{c['id']}"
+                st = short_state(c) if h["online"] else "OFF"
+                is_rec = h["online"] and c.get("state") == "RECORDING"
+                selected = sel_key(h["id"], c["id"]) in keys
+                msgs[f"{cb}/state"] = st
+                msgs[f"{cb}/rec"] = 1 if is_rec else 0
+                msgs[f"{cb}/time"] = hms(c.get("rec_elapsed")) if is_rec and c.get("rec_started") else "--:--:--"
+                msgs[f"{cb}/name"] = c.get("name", "")
+                msgs[f"{cb}/sel"] = 1 if selected else 0
+                if h["online"]:
+                    total += 1
+                    rec += is_rec
+                if selected:
+                    sel_n += 1
+                    sel_rec += is_rec
+        agg = lambda n, r: "REC" if n and r == n else ("PART" if r else "STOP")
+        msgs["/svcr/gang/state"] = agg(total, rec)
+        msgs["/svcr/gang/rec_count"] = rec
+        msgs["/svcr/gang/ch_count"] = total
+        msgs["/svcr/gang/sel/count"] = sel_n
+        msgs["/svcr/gang/sel/state"] = agg(sel_n, sel_rec)
+
     # ------------------------------------------------------------- feedback
     def _messages(self) -> Dict[str, object]:
         msgs: Dict[str, object] = {}
@@ -216,6 +337,10 @@ class OscServer:
             msgs[f"{b}/transfer"] = 1 if s.get("transfer") else 0
             msgs[f"{b}/time"] = hms(s.get("rec_elapsed")) if s.get("rec_started") else "--:--:--"
             msgs[f"{b}/name"] = s.get("name", "")
+        try:
+            self._gang_messages(msgs)
+        except Exception:
+            log.exception("OSC gang feedback failed")
         return msgs
 
     def _send_all(self, dest, force: bool = False) -> None:

@@ -333,6 +333,8 @@ function renderGlobal() {
     field("HTTP 포트", bind(s, "port", "number"), "변경 시 서버 재시작 필요"),
     field("OSC 사용", el("label", { class: "chk" }, bind(c, "osc_enabled", "bool"), "UDP OSC 제어")),
     field("OSC 포트", bind(c, "osc_port", "number")),
+    field("Gang 선택 자동 해제 (분)", bind(CFG.gang, "sel_timeout_min", "number"),
+      "Gang 화면의 공유 선택을 이 시간 동안 바뀌지 않으면 해제 (0 = 해제 안 함, 기본 30). 잊고 둔 선택 때문에 일괄 명령이 일부 채널에만 가는 것을 막음"),
     field("채널 일괄동작", bind(c, "batch_mode", "select", {
       options: [{ value: "delayed", label: "delayed — 채널마다 간격을 두고 순서대로" },
         { value: "synchronized", label: "synchronized — 모든 채널 동시에" }],

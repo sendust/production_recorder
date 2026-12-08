@@ -6,3 +6,4 @@ log/
 config.json
 state.json
 schedule.json
+gang_sel.json

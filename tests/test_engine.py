@@ -784,3 +784,77 @@ def test_ntp_start_shared_by_batch(engine, caplog):
     # an unsegmented file is named after the start time, not after the ffmpeg launch
     assert datetime.fromtimestamp(at).strftime("_%Y%m%d_%H%M%S.") in caplog.text
     eng.batch("all", "rec_stop")
+
+
+def test_gang_shared_selection_and_osc_paths(engine, monkeypatch):
+    """Gang selection lives on the server (persisted, pruned, auto-cleared) and OSC /svcr/gang/...
+    addresses resolve to the right targets: all / selection / host number / one channel."""
+    eng, _, _ = engine
+    hosts = [{"id": "http://a:8100", "label": "A", "url": "http://a:8100"},
+             {"id": "http://b:8100", "label": "B", "url": "http://b:8100"}]
+    eng.config.update(lambda c: c["gang"].update(hosts=hosts, sel_timeout_min=30))
+    gang = eng.gang
+    fake = [
+        {"id": "http://a:8100", "label": "A", "online": True, "channels": [
+            {"id": 1, "name": "A1", "state": "RECORDING", "rec_started": 1, "rec_elapsed": 75, "transfer_allowed": True},
+            {"id": 2, "name": "A2", "state": "STOPPED", "transfer_allowed": False}]},
+        {"id": "http://b:8100", "label": "B", "online": True, "channels": [
+            {"id": 1, "name": "B1", "state": "STOPPED", "transfer_allowed": True}]},
+    ]
+    monkeypatch.setattr(gang, "state", lambda: fake)
+    sent = []
+    monkeypatch.setattr(gang, "command", lambda targets, action, value=None, client="":
+                        sent.append((sorted((t["host"][7], t["channel"]) for t in targets), action, value)) or
+                        [{"host": "x", "ok": True, "result": {"results": []}}])
+
+    # selection: unknown hosts dropped, per-key ops, persisted, published
+    s = gang.select("add", ["http://a:8100|2", "http://zzz|1", "http://b:8100|1"], client="1.2.3.4", cid="t1")
+    assert s["keys"] == ["http://a:8100|2", "http://b:8100|1"] and s["by"] == "1.2.3.4" and s["expires_at"]
+    assert eng.hub.latest("gang_sel")["keys"] == s["keys"]
+    assert json.load(open(gang.sel_path))["keys"] == s["keys"]
+    assert gang.select("toggle", ["http://b:8100|1"])["keys"] == ["http://a:8100|2"]
+
+    osc = eng.osc
+    osc.gang_async = False
+    d = lambda addr, *args: osc.dispatch(addr, list(args), ("9.9.9.9", 5000))
+    # all channels, NTP start handled by gang.command
+    assert d("/svcr/gang/rec", 1)["ok"]
+    assert sent[-1] == ([("a", 1), ("a", 2), ("b", 1)], "rec_start", None)
+    # selection scope
+    assert d("/svcr/gang/sel/rec", 1, "NEWS")["ok"]
+    assert sent[-1] == ([("a", 2)], "rec_start", "NEWS")
+    # host number (config order) and one channel; toggles only for one channel
+    assert d("/svcr/gang/2/stop")["ok"] and sent[-1] == ([("b", 1)], "rec_stop", None)
+    assert d("/svcr/gang/1/ch/2/monitor")["ok"] and sent[-1] == ([("a", 2)], "monitor_toggle", None)
+    assert not d("/svcr/gang/monitor")["ok"]
+    assert not d("/svcr/gang/3/rec", 1)["ok"]
+    # transfer: off skips the recording channel, on skips channels without transfer
+    assert d("/svcr/gang/transfer", 0)["ok"] and sent[-1] == ([("a", 2), ("b", 1)], "transfer_off", None)
+    assert d("/svcr/gang/transfer", 1)["ok"] and sent[-1] == ([("a", 1), ("b", 1)], "transfer_on", None)
+    assert d("/svcr/gang/take_reset")["ok"] and sent[-1][1] == "take_reset"
+    # selection over OSC
+    d("/svcr/gang/sel/clear")
+    assert gang.selection()["keys"] == []
+    n = len(sent)
+    assert not d("/svcr/gang/sel/rec", 1)["ok"] and len(sent) == n      # empty selection: nothing done
+    d("/svcr/gang/1/sel")                                                # host toggle -> all of host 1
+    assert gang.selection()["keys"] == ["http://a:8100|1", "http://a:8100|2"]
+    d("/svcr/gang/1/ch/1/sel", 0)
+    assert gang.selection()["keys"] == ["http://a:8100|2"]
+
+    # feedback
+    m = osc._messages()
+    assert m["/svcr/gang/state"] == "PART" and m["/svcr/gang/rec_count"] == 1 and m["/svcr/gang/ch_count"] == 3
+    assert m["/svcr/gang/1/ch/1/state"] == "REC" and m["/svcr/gang/1/ch/1/time"] == "00:01:15"
+    assert m["/svcr/gang/1/ch/2/sel"] == 1 and m["/svcr/gang/sel/count"] == 1 and m["/svcr/gang/sel/state"] == "STOP"
+    assert m["/svcr/gang/2/label"] == "B" and m["/svcr/gang/2/online"] == 1
+    fake[1]["online"] = False
+    assert osc._messages()["/svcr/gang/2/ch/1/state"] == "OFF"
+
+    # housekeeping: removed channel pruned, idle selection cleared after the timeout
+    gang.select("add", ["http://a:8100|9"])
+    gang._sel_housekeeping()
+    assert gang.selection()["keys"] == ["http://a:8100|2"]
+    gang.sel["ts"] -= 31 * 60
+    gang._sel_housekeeping()
+    assert gang.selection()["keys"] == [] and eng.hub.latest("gang_sel")["by"] == "timeout"

@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 import time
 import urllib.error
 import urllib.request
 from collections import defaultdict
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from . import ntpstart
 
@@ -54,15 +55,41 @@ class HostPoller(threading.Thread):
             time.sleep(max(0.1, self.interval - (time.monotonic() - t0)))
 
 
+GANG_VERBS = ("rec", "stop", "monitor", "test", "transfer", "take_reset")
+
+
+def sel_key(host_id: str, ch_id) -> str:
+    return f"{host_id}|{int(ch_id)}"
+
+
 class GangController:
-    def __init__(self, engine):
+    """Also owns the shared channel selection of the Gang page ("hostId|channelId" keys).
+
+    The selection is kept here (gang_sel.json) instead of in each browser, so every Gang page,
+    OSC client and Companion button sees and acts on the same selection. It is cleared after
+    gang.sel_timeout_min minutes without a change (0 = never), so a forgotten selection does
+    not silently narrow later "all" commands."""
+
+    def __init__(self, engine, sel_path: Optional[str] = None):
         self.engine = engine
         self.pollers: Dict[str, HostPoller] = {}
         self._lock = threading.Lock()
         self._stop = threading.Event()
+        self.sel_path = sel_path
+        self._sel_lock = threading.Lock()
+        self.sel: dict = {"keys": [], "ts": 0.0, "by": "", "cid": "", "seq": 0}
+        if sel_path and os.path.exists(sel_path):
+            try:
+                with open(sel_path, encoding="utf-8") as f:
+                    d = json.load(f)
+                self.sel.update({"keys": [str(k) for k in d.get("keys", [])], "ts": float(d.get("ts", 0)),
+                                 "by": str(d.get("by", ""))})
+            except Exception:
+                log.exception("gang selection file unreadable, ignoring: %s", sel_path)
 
     def start(self) -> None:
         self.reload()
+        self._publish_sel()
         threading.Thread(target=self._publish_loop, name="gang-publish", daemon=True).start()
 
     def stop(self) -> None:
@@ -96,11 +123,17 @@ class GangController:
                 st = self.state()
                 self.engine.hub.publish("gang", st)
                 was_empty = not st
+            try:
+                self._sel_housekeeping()
+            except Exception:
+                log.exception("gang selection housekeeping failed")
 
     def state(self) -> List[dict]:
+        """Registered hosts in the order of the gang config (host number = index + 1)."""
         out = []
+        order = {h["id"]: i for i, h in enumerate(self.engine.config.section("gang").get("hosts", []))}
         with self._lock:
-            pollers = list(self.pollers.values())
+            pollers = sorted(self.pollers.values(), key=lambda p: order.get(p.host["id"], 1 << 30))
         for p in pollers:
             h, r = p.host, p.result
             data = r.get("data") or {}
@@ -157,6 +190,144 @@ class GangController:
         log.info("gang %s -> %s (client %s)%s", action, {hid: ids for hid, ids in groups.items()},
                  client or "?", f" NTP start {ntpstart.fmt(start_at)}" if start_at else "")
         return results
+
+    # ------------------------------------------------------------- shared selection
+    def sel_timeout(self) -> float:
+        try:
+            return max(0.0, float(self.engine.config.section("gang").get("sel_timeout_min", 30))) * 60
+        except (TypeError, ValueError):
+            return 1800.0
+
+    def selection(self) -> dict:
+        with self._sel_lock:
+            s = dict(self.sel)
+            s["keys"] = sorted(s["keys"], key=self._key_order)
+        to = self.sel_timeout()
+        s["timeout_min"] = to / 60
+        s["expires_at"] = s["ts"] + to if (to and s["keys"]) else None
+        return s
+
+    def _key_order(self, k: str):
+        order = {h["id"]: i for i, h in enumerate(self.engine.config.section("gang").get("hosts", []))}
+        hid, _, cid = k.rpartition("|")
+        return (order.get(hid, 1 << 30), int(cid) if cid.isdigit() else 0)
+
+    def select(self, op: str, keys: Optional[List[str]] = None, client: str = "", cid: str = "") -> dict:
+        """op: set | add | remove | toggle | clear. keys: "hostId|channelId" (registered hosts only)."""
+        if op not in ("set", "add", "remove", "toggle", "clear"):
+            raise ValueError(f"unknown selection op '{op}'")
+        hosts = {h["id"] for h in self.engine.config.section("gang").get("hosts", [])}
+        clean = []
+        for k in keys or []:
+            hid, _, ch = str(k).rpartition("|")
+            if hid in hosts and ch.strip().isdigit():
+                clean.append(sel_key(hid, ch))
+        with self._sel_lock:
+            cur = set(self.sel["keys"])
+            if op == "clear":
+                new = set()
+            elif op == "set":
+                new = set(clean)
+            elif op == "add":
+                new = cur | set(clean)
+            elif op == "remove":
+                new = cur - set(clean)
+            else:
+                new = cur ^ set(clean)
+            changed = new != cur
+            self.sel.update({"keys": sorted(new), "ts": time.time(), "by": client, "cid": cid,
+                             "seq": self.sel["seq"] + 1})
+            self._save_sel()
+        if changed:
+            log.info("gang selection %s%s by %s -> %d selected", op, (" " + ",".join(clean)) if op != "clear" else "",
+                     client or "?", len(new))
+        self._publish_sel()
+        return self.selection()
+
+    def _save_sel(self) -> None:
+        if not self.sel_path:
+            return
+        try:
+            tmp = self.sel_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"keys": self.sel["keys"], "ts": self.sel["ts"], "by": self.sel["by"]}, f)
+            os.replace(tmp, self.sel_path)
+        except OSError as e:
+            log.warning("cannot save gang selection: %s", e)
+
+    def _publish_sel(self) -> None:
+        self.engine.hub.publish("gang_sel", self.selection())
+
+    def _sel_housekeeping(self) -> None:
+        """Drop keys of removed hosts / channels; clear an idle selection after the timeout."""
+        with self._sel_lock:
+            keys = list(self.sel["keys"])
+        if not keys:
+            return
+        to = self.sel_timeout()
+        if to and time.time() - self.sel["ts"] > to:
+            log.info("gang selection cleared after %d min without change (%d channels)", to // 60, len(keys))
+            self.select("clear", client="timeout")
+            return
+        hosts = {h["id"]: h for h in self.state()}
+        stale = []
+        for k in keys:
+            hid, _, cid = k.rpartition("|")
+            h = hosts.get(hid)
+            # an offline host reports no channels: keep its keys while it is still registered
+            if h is None or (h["online"] and h["channels"] and not any(str(c["id"]) == cid for c in h["channels"])):
+                stale.append(k)
+        if stale:
+            with self._sel_lock:
+                self.sel["keys"] = [k for k in self.sel["keys"] if k not in stale]
+                self.sel["seq"] += 1
+                self._save_sel()
+            self._publish_sel()
+
+    # ------------------------------------------------------------- scoped commands (OSC)
+    def resolve(self, scope: str, host_no: Optional[int] = None, ch_id: Optional[int] = None) -> List[tuple]:
+        """[(host dict, channel dict)] of ONLINE hosts for a scope:
+        all | host (host_no, 1-based in config order) | ch (host_no + ch_id) | sel."""
+        hosts = self.state()
+        out = []
+        if scope == "sel":
+            keys = set(self.selection()["keys"])
+            for h in hosts:
+                out += [(h, c) for c in h["channels"] if sel_key(h["id"], c["id"]) in keys]
+        elif scope == "all":
+            for h in hosts:
+                out += [(h, c) for c in h["channels"]]
+        elif scope in ("host", "ch"):
+            if host_no is None or not 1 <= host_no <= len(hosts):
+                raise ValueError(f"no gang host #{host_no}")
+            h = hosts[host_no - 1]
+            out = [(h, c) for c in h["channels"] if scope == "host" or c["id"] == ch_id]
+            if scope == "ch" and not out and h["online"]:
+                raise ValueError(f"gang host #{host_no} has no channel {ch_id}")
+        return [(h, c) for h, c in out if h["online"]]
+
+    def command_scope(self, scope: str, action: str, value=None, host_no: Optional[int] = None,
+                      ch_id: Optional[int] = None, client: str = "") -> dict:
+        """Run an action on every channel of a scope (see resolve). transfer_on only goes to channels
+        that allow transfer; transfer_off skips recording channels (the host would refuse it);
+        a *_toggle needs exactly one channel."""
+        pairs = self.resolve(scope, host_no, ch_id)
+        skipped = 0
+        if action == "transfer_on":
+            pairs = [(h, c) for h, c in pairs if c.get("transfer_allowed")]
+        elif action == "transfer_off":
+            keep = [(h, c) for h, c in pairs if c.get("state") != "RECORDING"]
+            skipped = len(pairs) - len(keep)
+            pairs = keep
+        if action.endswith("_toggle") and len(pairs) != 1:
+            return {"ok": False, "error": "toggle needs exactly one channel (send 1 or 0)"}
+        if not pairs:
+            return {"ok": False, "error": "no channel in scope" + (f" ({skipped} recording)" if skipped else "")}
+        targets = [{"host": h["id"], "channel": c["id"]} for h, c in pairs]
+        res = self.command(targets, action, value, client=client)
+        bad = [r for r in res if not r.get("ok")] + [
+            y for r in res if r.get("ok") for y in ((r.get("result") or {}).get("results") or []) if not y.get("ok")]
+        return {"ok": not bad, "channels": len(targets), "skipped_recording": skipped, "results": res}
 
     def browse(self, host_id: str, path: str, check_write: bool = False) -> dict:
         """Folder listing on a registered host (reference host for the target-path picker)."""

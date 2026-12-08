@@ -1,14 +1,55 @@
 "use strict";
 // Gang controller: registered channels of several SVCR hosts, batch control.
 
-const SEL = new Set(lsGet("gang.sel", []));   // "hostId|channelId"
+// The selection ("hostId|channelId") is shared: it lives on this server (gang_sel.json), every
+// Gang page and OSC / Companion client sees the same one, and it is cleared after
+// gang.sel_timeout_min minutes without a change. Clicks change it per key (add / remove), so two
+// operators clicking at the same time do not overwrite each other.
+const SEL = new Set();
+let SELINFO = { keys: [], seq: -1 };
+const CID = Math.random().toString(36).slice(2, 10);   // this tab: tells our own changes from others'
+// a gang server without /api/v1/gang/selection (older backend still running after the web files
+// were updated): keep the selection in this browser as before
+let SEL_LOCAL = false;
 let HOSTS = [], GCFG = { hosts: [] };
 let LIVE_ON = lsGet("gang.live", false);    // live view: preview video + level meters under each tile
 const key = (h, c) => `${h}|${c}`;
 const saveSel = () => {
-  lsSet("gang.sel", [...SEL]); document.getElementById("selCount").textContent = `선택 ${SEL.size}채널`;
+  const box = document.getElementById("selCount");
+  const all = HOSTS.reduce((n, h) => n + h.channels.length, 0);
+  box.classList.toggle("on", SEL.size > 0);
+  if (SEL.size) {
+    const exp = SELINFO.expires_at ? new Date(SELINFO.expires_at * 1000) : null;
+    box.textContent = `선택 ${SEL.size}채널 — 명령 대상`;
+    box.title = `공유 선택: 모든 Gang 화면과 OSC (/svcr/gang/sel/…) 가 같은 선택을 씁니다` +
+      (SELINFO.by ? `\n마지막 변경: ${SELINFO.by}` : "") +
+      (exp ? `\n변경 없으면 ${exp.toLocaleTimeString("ko-KR", { hour12: false })} 에 자동 해제 (${SELINFO.timeout_min}분)` : "");
+  } else {
+    box.textContent = `선택 없음 — 일괄 적용 대상: 전체 ${all}채널`;
+    box.title = "녹화 시작 / 정지는 선택한 채널에만 동작합니다. 입력확인 / 전송 / TEST ALL, RESET TAKE, 태그, target path 는 선택이 없으면 전체 채널에 적용";
+  }
   if (typeof updateScopeNote === "function") updateScopeNote();
 };
+// change the shared selection: shown at once, then confirmed by the server (SSE gang_sel)
+async function selOp(op, keys = []) {
+  if (op === "clear") SEL.clear();
+  else for (const k of keys) {
+    if (op === "add" || (op === "toggle" && !SEL.has(k))) SEL.add(k); else SEL.delete(k);
+  }
+  saveSel(); render();
+  if (SEL_LOCAL) return lsSet("gang.sel", [...SEL]);
+  try { applySel(await api("POST", "/api/v1/gang/selection", { op, keys, cid: CID })); }
+  catch (e) { toast(`선택 저장 실패: ${e.message}`, true); }
+}
+function applySel(d) {
+  if (!d || d.seq < SELINFO.seq) return;
+  const first = SELINFO.seq < 0;
+  if (!first && d.seq > SELINFO.seq && d.cid !== CID && d.by)
+    toast(d.by === "timeout" ? "Gang 선택이 자동 해제되었습니다 (변경 없음)" : `Gang 선택이 다른 곳에서 바뀌었습니다 (${d.by}) — 선택 ${d.keys.length}채널`);
+  SELINFO = d;
+  SEL.clear(); d.keys.forEach(k => SEL.add(k));
+  saveSel(); render();
+}
 
 function bar(label, pct, text) {
   pct = Math.max(0, Math.min(100, pct || 0));
@@ -87,27 +128,12 @@ setInterval(pslotTick, 250);
 const TILES = new Map();   // "host|channel" -> {node, body}
 const HOSTN = new Map();   // host id -> {sec, hd, sys, tiles}
 
-// Drop selected keys that no longer match a registered channel (host removed or registered
-// again under another id, channel removed). The selection lives in localStorage, so stale
-// keys otherwise inflate "선택 N채널" (e.g. 10 with 5 channels). An offline host reports no
-// channels: keep its keys until it is back, as long as the host is still registered.
-function pruneSel() {
-  let changed = false;
-  for (const k of [...SEL]) {
-    const [hid, cid] = k.split("|");
-    const h = HOSTS.find(x => x.id === hid);
-    const ok = h && (!h.online || !h.channels.length ? true : h.channels.some(c => String(c.id) === cid));
-    if (!ok) { SEL.delete(k); changed = true; }
-  }
-  if (changed) saveSel();
-}
-
 function tile(h, c) {
   const k = key(h.id, c.id);
   const rec = c.state === "RECORDING";
   let t = TILES.get(k);
   if (!t) {
-    t = { node: el("div", { onclick: () => { SEL.has(k) ? SEL.delete(k) : SEL.add(k); saveSel(); render(); } }),
+    t = { node: el("div", { onclick: () => selOp(SEL.has(k) ? "remove" : "add", [k]) }),
           body: el("div", { class: "tbody" }) };
     t.node.append(t.body);
     TILES.set(k, t);
@@ -226,6 +252,7 @@ function render() {
     hn.sec.className = "panel host" + (h.online ? "" : " offline");
     hn.hd.replaceChildren(...[
       el("span", { class: "pill " + (h.online ? "ok" : "bad") }, h.online ? "ONLINE" : "OFFLINE"),
+      el("span", { class: "hno mono", title: `호스트 번호 ${hi + 1} — OSC: /svcr/gang/${hi + 1}/…` }, `#${hi + 1}`),
       el("span", { class: "lbl" }, h.label),
       el("a", { href: h.url, target: "_blank", class: "mono" }, h.url),
       h.host && h.host.build ? buildBadge(h.host.build) : null,
@@ -234,7 +261,7 @@ function render() {
       el("span", { class: "grow" }),
       el("button", { class: "small", onclick: () => {
         const ks = h.channels.map(c => key(h.id, c.id)); const all = ks.every(k => SEL.has(k));
-        ks.forEach(k => all ? SEL.delete(k) : SEL.add(k)); saveSel(); render();
+        selOp(all ? "remove" : "add", ks);
       } }, "이 호스트 선택"),
       el("button", { class: "small", onclick: () => editHost(h.id) }, "편집"),
       el("button", { class: "small danger", onclick: () => removeHost(h.id) }, "삭제")].filter(Boolean));
@@ -420,8 +447,14 @@ function setTheme(t) {
   document.getElementById("liveChk").onchange = e => setLive(e.target.checked);
   const r = await api("GET", "/api/v1/gang");
   HOSTS = r.hosts; GCFG = r.config;
-  pruneSel(); saveSel(); setLive(LIVE_ON);
-  subscribe(["gang"], { gang: hosts => { HOSTS = hosts; pruneSel(); render(); updateScopeNote(); } });
+  try { applySel(await api("GET", "/api/v1/gang/selection")); }
+  catch (e) {
+    SEL_LOCAL = true;
+    lsGet("gang.sel", []).forEach(k => SEL.add(k));
+    console.warn("gang selection API unavailable - selection kept in this browser", e);
+  }
+  saveSel(); setLive(LIVE_ON);
+  subscribe(["gang", "gang_sel"], { gang: hosts => { HOSTS = hosts; render(); saveSel(); }, gang_sel: applySel });
   setInterval(async () => { try { GCFG = (await api("GET", "/api/v1/gang")).config; } catch { /* ignore */ } }, 10000);
   setTheme(lsGet("gang.theme", "dark"));
   document.getElementById("themeBtn").onclick = () => {
@@ -429,8 +462,8 @@ function setTheme(t) {
     setTheme(THEMES[(THEMES.indexOf(cur) + 1) % THEMES.length]);
   };
   document.getElementById("addHost").onclick = () => hostDialog(null);
-  document.getElementById("selAll").onclick = () => { HOSTS.forEach(h => h.channels.forEach(c => SEL.add(key(h.id, c.id)))); saveSel(); render(); };
-  document.getElementById("selNone").onclick = () => { SEL.clear(); saveSel(); render(); };
+  document.getElementById("selAll").onclick = () => selOp("add", HOSTS.flatMap(h => h.channels.map(c => key(h.id, c.id))));
+  document.getElementById("selNone").onclick = () => selOp("clear");
   for (const b of document.querySelectorAll("[data-act]")) b.onclick = () => send(b.dataset.act, null);
   for (const def of ALL_DEFS) {
     const box = document.getElementById(def.id);
